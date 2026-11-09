@@ -1,7 +1,11 @@
+import logging
+
 import pylast
 
 from .config import Config
 from .models.track import Track
+
+log = logging.getLogger(__name__)
 
 
 class LastFm:
@@ -18,23 +22,29 @@ class LastFm:
             self.network.update_now_playing(
                 artist=track.artist,
                 title=track.title,
+                album=track.album,
+                duration=int(track.duration_seconds) if track.duration_seconds else None,
             )
         except Exception as e:
-            print(f"Error setting Last.fm now playing: {e}")
+            log.warning("Error setting Last.fm now playing: %s", e)
 
-    def scrobble(self, track: Track, timestamp: float):
+    def scrobble(self, track: Track, timestamp: float) -> bool:
         try:
             self.network.scrobble(
                 artist=track.artist,
                 title=track.title,
                 timestamp=int(timestamp),
+                album=track.album,
+                duration=int(track.duration_seconds) if track.duration_seconds else None,
             )
-            print(f"Scrobbled: {track}")
+            log.info("Scrobbled: %s", track)
+            return True
         except Exception as e:
-            print(f"Last.fm scrobble error: {e}")
+            log.warning("Last.fm scrobble error: %s", e)
+            return False
 
-    def calculate_scrobble_threshold(self, track: Track, config: Config) -> float:
+    def calculate_scrobble_threshold(self, track: Track) -> float:
+        # Last.fm rule: half the track or 4 minutes, whichever comes first.
         if track.duration_seconds:
-            # Scrobble at 50% of track duration or max scrobble seconds
-            return min(track.duration_seconds * 0.5, config.max_scrobble_seconds)
-        return config.min_play_seconds
+            return min(track.duration_seconds * 0.5, self.config.max_scrobble_seconds)
+        return self.config.min_play_seconds

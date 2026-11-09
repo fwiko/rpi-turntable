@@ -4,9 +4,10 @@ services:
     ports:
       - "8000:8000"
     environment:
-      ICECAST_SOURCE_PASSWORD: hackme
-      ICECAST_ADMIN_PASSWORD: admin
-      ICECAST_PASSWORD: hackme
+      ICECAST_SOURCE_PASSWORD: ${ICECAST_SOURCE_PASSWORD:-hackme}
+      ICECAST_ADMIN_PASSWORD: ${ICECAST_ADMIN_PASSWORD:-admin}
+      ICECAST_PASSWORD: ${ICECAST_SOURCE_PASSWORD:-hackme}
+    restart: unless-stopped
 
   audio-segmenter:
     build: ./segmenter
@@ -14,7 +15,7 @@ services:
       - icecast-stream
     volumes:
       - audio:/audio
-    restart: always
+    restart: unless-stopped
 
   source-stream:
     build: ./stream
@@ -22,6 +23,10 @@ services:
       - icecast-stream
     devices:
       - /dev/snd:/dev/snd
+    environment:
+      ICECAST_SOURCE_PASSWORD: ${ICECAST_SOURCE_PASSWORD:-hackme}
+      ALSA_DEVICE: ${ALSA_DEVICE:-hw:0,0}
+    restart: unless-stopped
 
   music-recogniser:
     build: ./recogniser
@@ -29,14 +34,23 @@ services:
       - audio-segmenter
     volumes:
       - audio:/audio
+      - data:/data
+    ports:
+      - "8081:8081"
     environment:
-      LASTFM_API_KEY: ${LASTFM_API_KEY}
-      LASTFM_API_SECRET: ${LASTFM_API_SECRET}
-      LASTFM_SESSION_KEY: ${LASTFM_SESSION_KEY}
-    restart: always
+      LASTFM_API_KEY: ${LASTFM_API_KEY:-}
+      LASTFM_API_SECRET: ${LASTFM_API_SECRET:-}
+      LASTFM_SESSION_KEY: ${LASTFM_SESSION_KEY:-}
+      ICECAST_ADMIN_PASSWORD: ${ICECAST_ADMIN_PASSWORD:-admin}
+      PUBLIC_STREAM_URL: ${PUBLIC_STREAM_URL:-}
+      TZ: ${TZ:-Europe/London}
+    restart: unless-stopped
 
+  # Debug helper: browse/download the raw snippets on :8080.
+  # Start with `docker compose --profile debug up -d`.
   audio-segment-preview:
     image: python:3.13-slim
+    profiles: ["debug"]
     working_dir: /audio
     volumes:
       - audio:/audio:ro
@@ -44,7 +58,8 @@ services:
       sh -c "python -m http.server 8080 --bind 0.0.0.0"
     ports:
       - "8080:8080"
-    restart: always
+    restart: unless-stopped
 
 volumes:
   audio:
+  data:

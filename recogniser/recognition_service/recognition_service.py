@@ -1,37 +1,89 @@
 import asyncio
+import logging
 import time
+from typing import Optional
 
-from .config import Config
 from .audio_processor import AudioProcessor
-from .music_recogniser import MusicRecogniser
+from .config import Config
+from .events import EventHub
+from .history import History
 from .icecast import Icecast
 from .lastfm import LastFm
 from .models.state import State
 from .models.track import Track
+from .music_recogniser import MusicRecogniser
+
+log = logging.getLogger(__name__)
 
 
 class RecognitionService:
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, history: History, events: EventHub):
         self.config = config
+        self.history = history
+        self.events = events
         self.audio_processor = AudioProcessor(config)
         self.recogniser = MusicRecogniser()
         self.icecast = Icecast(config)
-        self.lastfm = LastFm(config)
+        self.lastfm = LastFm(config) if config.lastfm_enabled else None
         self.state = State()
+        self._last_processed: Optional[str] = None
 
     async def run_blocking(self, func, *args):
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, func, *args)
+        return await loop.run_in_executor(None, func, *args)
 
-    def handle_silence(self):
-        """Handle silent audio detection."""
+    # ---- status -----------------------------------------------------------
+
+    def snapshot(self) -> dict:
+        s = self.state
+        track = s.current_track
+        threshold = (
+            self.lastfm.calculate_scrobble_threshold(track)
+            if self.lastfm and track
+            else None
+        )
+        return {
+            "status": s.status,
+            "track": track.to_dict() if track else None,
+            "started_at": s.start_time,
+            "scrobbled": s.scrobbled,
+            "scrobble_threshold": threshold,
+            "lastfm_enabled": self.lastfm is not None,
+            "rms": s.last_rms,
+            "silence_threshold": self.config.silence_rms_threshold,
+            "last_check_at": s.last_check_at,
+            "last_match_at": s.last_match_at,
+            "server_time": time.time(),
+        }
+
+    def publish(self, kind: str = "status"):
+        self.events.publish(kind)
+
+    # ---- track lifecycle --------------------------------------------------
+
+    async def end_current_track(self):
+        """Scrobble if eligible, then close the history row."""
+        if not self.state.current_track:
+            return
+        await self.check_scrobble()
+        if self.state.play_id is not None:
+            self.history.end_play(self.state.play_id)
+        self.state.reset()
+
+    async def handle_silence(self):
         self.state.silent_count += 1
+        self.state.status = "silent"
 
-        if self.state.silent_count >= 3:
-            self.icecast.update_metadata(None)
-            self.state.reset()
+        if (
+            self.state.silent_count >= self.config.silence_reset_count
+            and self.state.current_track
+        ):
+            log.info("Silence detected, clearing now playing")
+            await self.end_current_track()
+            await self.run_blocking(self.icecast.update_metadata, None)
+            self.publish("history")
 
-    def handle_track_detection(self, track: Track):
+    def handle_track_detection(self, track: Track) -> bool:
         if track == self.state.last_detected:
             self.state.detect_count += 1
         else:
@@ -41,79 +93,101 @@ class RecognitionService:
         return self.state.detect_count >= self.config.debounce_required
 
     async def handle_new_track(self, track: Track):
-        await self.run_blocking(self.icecast.update_metadata, track)
+        await self.end_current_track()
 
-        if self.config.lastfm_enabled:
+        now = time.time()
+        self.state.current_track = track
+        self.state.start_time = now
+        self.state.scrobbled = False
+        self.state.play_id = self.history.start_play(track, now)
+        # end_current_track() reset the debounce state; restore it so the
+        # next matching snippet doesn't look like a fresh detection.
+        self.state.last_detected = track
+        self.state.detect_count = self.config.debounce_required
+
+        await self.run_blocking(self.icecast.update_metadata, track)
+        if self.lastfm:
             await self.run_blocking(self.lastfm.update_now_playing, track)
 
-        self.state.current_track = track
-        self.state.start_time = time.time()
-        self.state.scrobbled = False
-
-        print(f"Now playing: {track}")
+        log.info("Now playing: %s", track)
+        self.publish("history")
 
     async def check_scrobble(self):
-        if (
-            not self.config.lastfm_enabled
-            or not self.state.current_track
-            or self.state.scrobbled
-        ):
+        s = self.state
+        if not self.lastfm or not s.current_track or s.scrobbled:
             return
 
-        play_time = self.state.get_play_time()
-        threshold = self.lastfm.calculate_scrobble_threshold(
-            self.state.current_track, self.config
-        )
+        if s.get_play_time() < self.lastfm.calculate_scrobble_threshold(s.current_track):
+            return
 
-        if play_time >= threshold:
-            await self.run_blocking(
-                self.lastfm.scrobble,
-                self.state.current_track,
-                self.state.start_time,
-            )
-            self.state.scrobbled = True
+        ok = await self.run_blocking(
+            self.lastfm.scrobble, s.current_track, s.start_time
+        )
+        if ok:
+            s.scrobbled = True
+            if s.play_id is not None:
+                self.history.mark_scrobbled(s.play_id)
+            self.publish("history")
+
+    # ---- main loop --------------------------------------------------------
 
     async def process_audio_file(self, file_path: str) -> bool:
-        if self.audio_processor.is_silent(file_path):
-            self.handle_silence()
+        rms = await self.run_blocking(self.audio_processor.rms, file_path)
+        self.state.last_rms = rms
+        self.state.last_check_at = time.time()
+
+        if self.audio_processor.is_silent(rms):
+            await self.handle_silence()
             return False
 
         self.state.silent_count = 0
 
         track = await self.recogniser.recognise(file_path)
         if not track:
+            self.state.status = "playing" if self.state.current_track else "listening"
             return False
 
+        self.state.last_match_at = time.time()
+
         if not self.handle_track_detection(track):
+            self.state.status = "playing" if self.state.current_track else "listening"
             return False
 
         if track != self.state.current_track:
             await self.handle_new_track(track)
 
+        self.state.status = "playing"
+        return True
+
+    async def tick(self):
+        # Time-based, so it runs even if recognition is failing for a while.
         await self.check_scrobble()
 
-        return True
+        files = self.audio_processor.get_audio_files()
+        # The newest file is still being written by ffmpeg.
+        if len(files) < 2:
+            return
+
+        candidate = files[-2]
+        if candidate == self._last_processed:
+            return
+        if not self.audio_processor.is_file_ready(candidate):
+            return
+
+        self._last_processed = candidate
+        try:
+            await self.process_audio_file(candidate)
+        finally:
+            self.audio_processor.cleanup_old_files(files)
+            self.publish("status")
 
     async def run(self):
         while True:
             try:
-                files = self.audio_processor.get_audio_files()
+                await self.tick()
+            except Exception:
+                log.exception("Error in main loop")
 
-                if len(files) < 2:
-                    await asyncio.sleep(1)
-                    continue
-
-                candidate = files[-2]
-
-                if not self.audio_processor.is_file_ready(candidate):
-                    await asyncio.sleep(1)
-                    continue
-
-                await self.process_audio_file(candidate)
-
-                self.audio_processor.cleanup_old_files(files)
-
-            except Exception as e:
-                print(f"Error in main loop: {e}")
-
-            await asyncio.sleep(self.config.process_interval)
+            # Poll frequently; the _last_processed guard stops re-processing,
+            # so each snippet is handled shortly after ffmpeg finishes it.
+            await asyncio.sleep(1)

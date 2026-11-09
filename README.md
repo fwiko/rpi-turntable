@@ -12,7 +12,22 @@ Quick start
 -----------
 1. Copy [.env.example](.env.example) -> `.env` and fill in your Last.fm credentials (if you want to use scrobbling).
     * The [get_lastfm_session_token.py](recogniser/recognition_service/helpers/get_lastfm_session_token.py) script can be used to generate a Last.fm session key.
+    * Change the Icecast passwords if the Pi is reachable beyond your LAN.
 2. Build and run the system: `docker compose up --build -d` (see [docker-compose.yml](docker-compose.yml).)
+3. Open the dashboard at `http://<pi-address>:8081`.
+
+Dashboard
+---------
+The recogniser serves a web dashboard on port **8081**:
+
+- **Now playing:** cover art, album, elapsed time, progress towards the Last.fm scrobble point, and a live input-level meter showing the silence threshold.
+- **Listen live:** plays the Icecast stream in the browser.
+- **Stats:** tracks, listening time and scrobbles over the last 24h, a tracks-per-hour chart and top artists for the last 7 days.
+- **Recently played:** the play history, kept in SQLite on the `data` volume so it survives restarts.
+
+It updates live over Server-Sent Events. The JSON API is available too: `/api/status`, `/api/history?limit=N`, `/api/stats`, `/api/events` (SSE) and `/healthz`.
+
+The raw-snippet browser on port 8080 is now opt-in: `docker compose --profile debug up -d`.
 
 System overview
 -----------------------
@@ -42,15 +57,16 @@ Scrobbled: Joy Crookes - Power
 
 Configuration
 -------------
-Configuration values live in [`config.Config`](recogniser/recognition_service/config.py). 
+Configuration values live in [`config.Config`](recogniser/recognition_service/config.py). Set them in `.env` (see [.env.example](.env.example)):
 
-Important values:
+| Variable | Default | Purpose |
+|---|---|---|
+| `LASTFM_API_KEY`, `LASTFM_API_SECRET`, `LASTFM_SESSION_KEY` | — | Last.fm scrobbling. It is disabled if any of them is missing. |
+| `ICECAST_SOURCE_PASSWORD` / `ICECAST_ADMIN_PASSWORD` | `hackme` / `admin` | Icecast credentials, shared by all services. |
+| `ALSA_DEVICE` | `hw:0,0` | Capture device for Liquidsoap (`arecord -l`). |
+| `PUBLIC_STREAM_URL` | `http://<host>:8000/live.mp3` | Stream URL used by the dashboard's "Listen live" button. |
+| `SILENCE_RMS_THRESHOLD` | `500` | RMS below which a snippet counts as silence. The dashboard's level meter helps you tune it. |
+| `DEBOUNCE_REQUIRED` | `2` | Number of matching recognitions in a row needed before a track is accepted. |
+| `TZ` | `Europe/London` | Timezone for logs. |
 
-- LASTFM_API_KEY, LASTFM_API_SECRET, and LASTFM_SESSION_KEY — set via environment or [.env](.env.example). If any are missing, Last.fm scrobbling is disabled (see `Config.lastfm_enabled`).
-  - Example: copy [.env.example](.env.example) to `.env` and fill values.
-- audio_dir — default /audio, where the segmenter writes snippets.
-- min_file_size — smallest accepted snippet (bytes).
-- min_file_age — seconds since modification before a snippet is considered stable.
-- silence_rms_threshold — RMS threshold below which a file is considered silent.
-- process_interval — how often the main loop sleeps between checks.
-- debounce_required — number of consecutive detections required to accept a recognition.
+Other tunables (`min_file_size`, `min_file_age`, `max_snippets`, scrobble thresholds) are defined in `Config`.

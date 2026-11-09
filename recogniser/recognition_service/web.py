@@ -1,0 +1,91 @@
+import asyncio
+import json
+import logging
+from pathlib import Path
+
+from aiohttp import web
+
+from .config import Config
+from .events import EventHub
+from .history import History
+
+log = logging.getLogger(__name__)
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+def create_app(config: Config, service, history: History, events: EventHub) -> web.Application:
+    async def index(_request):
+        return web.FileResponse(STATIC_DIR / "index.html")
+
+    async def status(_request):
+        return web.json_response(service.snapshot())
+
+    async def recent(request):
+        try:
+            limit = max(1, min(int(request.query.get("limit", 50)), 500))
+        except ValueError:
+            limit = 50
+        return web.json_response(history.recent(limit))
+
+    async def stats(_request):
+        return web.json_response(history.stats())
+
+    async def client_config(_request):
+        return web.json_response(
+            {
+                "stream_url": config.public_stream_url or None,
+                "stream_port": 8000,
+                "stream_mount": config.icecast_mount,
+            }
+        )
+
+    async def sse(request):
+        resp = web.StreamResponse(
+            headers={
+                "Content-Type": "text/event-stream",
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            }
+        )
+        await resp.prepare(request)
+        q = events.subscribe()
+        try:
+            await resp.write(f"event: status\ndata: {json.dumps(service.snapshot())}\n\n".encode())
+            while True:
+                try:
+                    kind = await asyncio.wait_for(q.get(), timeout=15)
+                except asyncio.TimeoutError:
+                    await resp.write(b": keepalive\n\n")
+                    continue
+                payload = json.dumps(service.snapshot())
+                await resp.write(f"event: {kind}\ndata: {payload}\n\n".encode())
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
+        finally:
+            events.unsubscribe(q)
+        return resp
+
+    async def health(_request):
+        return web.json_response({"ok": True})
+
+    app = web.Application()
+    app.router.add_get("/", index)
+    app.router.add_get("/api/status", status)
+    app.router.add_get("/api/history", recent)
+    app.router.add_get("/api/stats", stats)
+    app.router.add_get("/api/config", client_config)
+    app.router.add_get("/api/events", sse)
+    app.router.add_get("/healthz", health)
+    app.router.add_static("/static", STATIC_DIR)
+    return app
+
+
+async def start_web(config: Config, service, history: History, events: EventHub) -> web.AppRunner:
+    app = create_app(config, service, history, events)
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    site = web.TCPSite(runner, config.web_host, config.web_port)
+    await site.start()
+    log.info("Dashboard listening on http://%s:%d", config.web_host, config.web_port)
+    return runner

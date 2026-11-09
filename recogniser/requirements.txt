@@ -2,3 +2,4 @@ shazamio
 audioop-lts
 requests
 pylast
+aiohttp
