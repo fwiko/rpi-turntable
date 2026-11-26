@@ -1,6 +1,6 @@
 services:
   icecast-stream:
-    image: deepcomp/icecast2
+    build: ./icecast
     ports:
       - "8000:8000"
     environment:
@@ -25,7 +25,7 @@ services:
       - /dev/snd:/dev/snd
     environment:
       ICECAST_SOURCE_PASSWORD: ${ICECAST_SOURCE_PASSWORD:-hackme}
-      ALSA_DEVICE: ${ALSA_DEVICE:-hw:0,0}
+      ALSA_DEVICE: ${ALSA_DEVICE:-plughw:0,0}
     restart: unless-stopped
 
   music-recogniser:

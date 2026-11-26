@@ -1,4 +1,4 @@
-FROM debian:bookworm
+FROM --platform=linux/arm64/v8 debian:bookworm
 
 RUN apt-get update && apt-get install -y \
     liquidsoap \
