@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from contextlib import closing
 
 from recognition_service import Config, EventHub, History, RecognitionService, start_web
 
@@ -12,18 +13,18 @@ async def main():
     )
 
     config = Config()
-    history = History(config.db_path)
-    events = EventHub()
-    service = RecognitionService(config, history, events)
+    with closing(History(config.db_path)) as history:
+        events = EventHub()
+        service = RecognitionService(config, history, events)
 
-    if not config.lastfm_enabled:
-        logging.info("Last.fm credentials not set; scrobbling disabled")
+        if not config.lastfm_enabled:
+            logging.info("Last.fm credentials not set; scrobbling disabled")
 
-    runner = await start_web(config, service, history, events)
-    try:
-        await service.run()
-    finally:
-        await runner.cleanup()
+        runner = await start_web(config, service, history, events)
+        try:
+            await service.run()
+        finally:
+            await runner.cleanup()
 
 
 if __name__ == "__main__":

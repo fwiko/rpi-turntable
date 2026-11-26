@@ -3,7 +3,7 @@ import json
 import logging
 from pathlib import Path
 
-from aiohttp import web
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 from .config import Config
 from .events import EventHub
@@ -34,11 +34,33 @@ def create_app(config: Config, service, history: History, events: EventHub) -> w
     async def client_config(_request):
         return web.json_response(
             {
-                "stream_url": config.public_stream_url or None,
+                "stream_url": config.public_stream_url or "live.mp3",
                 "stream_port": 8000,
                 "stream_mount": config.icecast_mount,
             }
         )
+
+    async def live_stream(request):
+        url = f"{config.icecast_url.rstrip('/')}/{config.icecast_mount.lstrip('/')}"
+        timeout = ClientTimeout(total=None, sock_connect=5, sock_read=30)
+        response = web.StreamResponse(headers={
+            "Content-Type": "audio/mpeg",
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+        })
+        async with ClientSession(timeout=timeout) as session:
+            try:
+                async with session.request(request.method, url, allow_redirects=False) as upstream:
+                    if upstream.status != 200:
+                        raise web.HTTPBadGateway(text="Live stream unavailable")
+                    await response.prepare(request)
+                    async for chunk in upstream.content.iter_chunked(16 * 1024):
+                        await response.write(chunk)
+            except (ClientError, TimeoutError, ConnectionError) as exc:
+                if not response.prepared:
+                    raise web.HTTPBadGateway(text="Live stream unavailable") from exc
+                response.force_close()
+        return response
 
     async def sse(request):
         resp = web.StreamResponse(
@@ -71,6 +93,7 @@ def create_app(config: Config, service, history: History, events: EventHub) -> w
 
     app = web.Application()
     app.router.add_get("/", index)
+    app.router.add_get("/live.mp3", live_stream)
     app.router.add_get("/api/status", status)
     app.router.add_get("/api/history", recent)
     app.router.add_get("/api/stats", stats)

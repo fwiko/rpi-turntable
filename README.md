@@ -21,7 +21,7 @@ Dashboard
 The recogniser serves a web dashboard on port **8081**:
 
 - **Now playing:** cover art, album, elapsed time, progress towards the Last.fm scrobble point, and a live input-level meter showing the silence threshold.
-- **Listen live:** plays the Icecast stream in the browser.
+- **Listen live:** plays audio through the dashboard’s `live.mp3` route. When sharing the dashboard through Tailscale, forwarding the dashboard port (8081) also carries the audio.
 - **Stats:** tracks, listening time and scrobbles over the last 24h, a tracks-per-hour chart and top artists for the last 7 days.
 - **Recently played:** the play history, kept in SQLite on the `data` volume so it survives restarts.
 
@@ -63,8 +63,8 @@ Configuration values live in [`config.Config`](recogniser/recognition_service/co
 |---|---|---|
 | `LASTFM_API_KEY`, `LASTFM_API_SECRET`, `LASTFM_SESSION_KEY` | — | Last.fm scrobbling. It is disabled if any of them is missing. |
 | `ICECAST_SOURCE_PASSWORD` / `ICECAST_ADMIN_PASSWORD` | `hackme` / `admin` | Icecast credentials, shared by all services. |
-| `ALSA_DEVICE` | `hw:0,0` | Capture device for Liquidsoap (`arecord -l`). |
-| `PUBLIC_STREAM_URL` | `http://<host>:8000/live.mp3` | Stream URL used by the dashboard's "Listen live" button. |
+| `ALSA_DEVICE` | `plughw:0,0` | Capture device for Liquidsoap (`arecord -l`). |
+| `PUBLIC_STREAM_URL` | blank | Leave blank to use the dashboard’s own stream, or set a browser-accessible URL to override it. |
 | `SILENCE_RMS_THRESHOLD` | `500` | RMS below which a snippet counts as silence. The dashboard's level meter helps you tune it. |
 | `DEBOUNCE_REQUIRED` | `2` | Number of matching recognitions in a row needed before a track is accepted. |
 | `TZ` | `Europe/London` | Timezone for logs. |

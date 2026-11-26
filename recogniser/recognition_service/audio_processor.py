@@ -17,15 +17,23 @@ class AudioProcessor:
 
     def rms(self, path: str) -> Optional[int]:
         try:
-            with wave.open(path, "rb") as wf:
-                frames = wf.readframes(wf.getnframes())
+            with open(path, "rb") as source, wave.open(source, "rb") as wf:
+                frame_count = wf.getnframes()
+                size = frame_count * wf.getnchannels() * wf.getsampwidth()
+                # An interrupted ffmpeg write can leave a multi-GB placeholder
+                # in the header of an otherwise small file.
+                if not size or size > os.fstat(source.fileno()).st_size:
+                    return None
+                frames = wf.readframes(frame_count)
+                if len(frames) != size:
+                    return None
                 return audioop.rms(frames, wf.getsampwidth())
         except Exception as e:
             log.warning("Error reading %s: %s", path, e)
             return None
 
-    def is_silent(self, rms: Optional[int]) -> bool:
-        return rms is None or rms < self.config.silence_rms_threshold
+    def is_silent(self, rms: int) -> bool:
+        return rms < self.config.silence_rms_threshold
 
     def get_audio_files(self) -> List[str]:
         """Snippets ordered oldest -> newest.

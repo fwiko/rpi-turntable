@@ -40,6 +40,10 @@ class History:
                 "UPDATE plays SET ended_at = started_at WHERE ended_at IS NULL"
             )
 
+    def close(self):
+        with self._lock:
+            self._db.close()
+
     def start_play(self, track: Track, started_at: float) -> int:
         with self._lock, self._db:
             cur = self._db.execute(

@@ -35,8 +35,7 @@ class Config:
     # Dashboard
     web_host: str = field(default_factory=lambda: _env("WEB_HOST", "0.0.0.0"))
     web_port: int = field(default_factory=lambda: _env_int("WEB_PORT", 8081))
-    # URL the *browser* uses for the live stream. Empty = same host as the
-    # dashboard on port 8000.
+    # An empty override uses the dashboard's own live.mp3 route.
     public_stream_url: str = field(default_factory=lambda: _env("PUBLIC_STREAM_URL"))
     db_path: str = field(default_factory=lambda: _env("DB_PATH", "/data/history.db"))
 

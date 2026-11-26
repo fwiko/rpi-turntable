@@ -22,13 +22,16 @@ class State:
     last_check_at: Optional[float] = None
     last_match_at: Optional[float] = None
 
+    def reset_detection(self):
+        self.last_detected = None
+        self.detect_count = 0
+
     def reset(self):
         self.current_track = None
         self.start_time = None
         self.scrobbled = False
         self.play_id = None
-        self.last_detected = None
-        self.detect_count = 0
+        self.reset_detection()
 
     def get_play_time(self) -> float:
         if self.start_time is None:

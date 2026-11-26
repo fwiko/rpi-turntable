@@ -4,201 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Turntable</title>
-<style>
-  :root {
-    color-scheme: light;
-    --page: #f9f9f7;
-    --surface: #fcfcfb;
-    --text-primary: #0b0b0b;
-    --text-secondary: #52514e;
-    --text-muted: #898781;
-    --grid: #e1e0d9;
-    --baseline: #c3c2b7;
-    --border: rgba(11, 11, 11, 0.10);
-    --series-1: #2a78d6;
-    --series-1-hover: #1c5cab;
-    --track: #e1e0d9;
-    --good: #0ca30c;
-    --warning: #fab219;
-    --critical: #d03b3b;
-    --neutral: #898781;
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root:where(:not([data-theme="light"])) {
-      color-scheme: dark;
-      --page: #0d0d0d;
-      --surface: #1a1a19;
-      --text-primary: #f0efec;
-      --text-secondary: #c3c2b7;
-      --grid: #2c2c2a;
-      --baseline: #383835;
-      --border: rgba(255, 255, 255, 0.10);
-      --series-1: #3987e5;
-      --series-1-hover: #86b6ef;
-      --track: #2c2c2a;
-    }
-  }
-  :root[data-theme="dark"] {
-    color-scheme: dark;
-    --page: #0d0d0d;
-    --surface: #1a1a19;
-    --text-primary: #f0efec;
-    --text-secondary: #c3c2b7;
-    --grid: #2c2c2a;
-    --baseline: #383835;
-    --border: rgba(255, 255, 255, 0.10);
-    --series-1: #3987e5;
-    --series-1-hover: #86b6ef;
-    --track: #2c2c2a;
-  }
-
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: var(--page);
-    color: var(--text-primary);
-    line-height: 1.4;
-  }
-  main {
-    max-width: 1100px;
-    margin: 0 auto;
-    padding: 20px 16px 48px;
-    display: grid;
-    gap: 16px;
-    grid-template-columns: repeat(12, 1fr);
-  }
-  header {
-    grid-column: 1 / -1;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-  header h1 { font-size: 20px; margin: 0; font-weight: 600; flex: 1; }
-  .card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 16px;
-    min-width: 0;
-  }
-  .card h2 {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--text-secondary);
-    margin: 0 0 12px;
-  }
-  button {
-    font: inherit;
-    color: var(--text-primary);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 6px 12px;
-    cursor: pointer;
-  }
-  button:hover { border-color: var(--baseline); }
-  a { color: inherit; }
-
-  /* Status pill: icon + label, never colour alone */
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 13px;
-    color: var(--text-secondary);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 4px 10px;
-    background: var(--surface);
-  }
-  .pill svg { width: 12px; height: 12px; }
-
-  /* Now playing */
-  .now { grid-column: 1 / -1; display: grid; grid-template-columns: 180px 1fr; gap: 20px; }
-  .cover {
-    width: 180px; height: 180px; border-radius: 8px;
-    background: var(--track) center / cover no-repeat;
-    display: grid; place-items: center; color: var(--text-muted);
-  }
-  .cover svg { width: 64px; height: 64px; opacity: .6; }
-  .now-meta { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-  .now-title { font-size: 26px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
-  .now-artist { font-size: 18px; color: var(--text-secondary); margin: 0; }
-  .now-album { font-size: 14px; color: var(--text-muted); margin: 0; }
-  .meter-row { display: grid; grid-template-columns: 90px 1fr auto; gap: 10px; align-items: center; font-size: 13px; color: var(--text-secondary); }
-  .meter { position: relative; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
-  .meter > span { position: absolute; inset: 0 auto 0 0; background: var(--series-1); border-radius: 4px; transition: width .4s; }
-  .meter > i { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--text-muted); }
-  .meters { margin-top: auto; display: grid; gap: 8px; }
-  .links { display: flex; gap: 12px; font-size: 13px; color: var(--text-secondary); }
-  .num { font-variant-numeric: tabular-nums; }
-
-  /* Stat tiles */
-  .tile { grid-column: span 3; }
-  .tile .value { font-size: 28px; font-weight: 600; }
-  .tile .label { font-size: 13px; color: var(--text-secondary); }
-
-  .chart-card { grid-column: span 7; position: relative; }
-  .top-card { grid-column: span 5; }
-  .history-card { grid-column: 1 / -1; }
-
-  /* Bar chart */
-  .chart svg { display: block; width: 100%; height: 180px; overflow: visible; }
-  .chart .bar { fill: var(--series-1); }
-  .chart .hit:hover + .bar, .chart .bar.active { fill: var(--series-1-hover); }
-  .chart .grid { stroke: var(--grid); stroke-width: 1; }
-  .chart .base { stroke: var(--baseline); stroke-width: 1; }
-  .chart text { fill: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-  .tooltip {
-    position: absolute; pointer-events: none;
-    background: var(--surface); color: var(--text-primary);
-    border: 1px solid var(--border); border-radius: 6px;
-    box-shadow: 0 4px 12px rgba(0,0,0,.12);
-    padding: 6px 8px; font-size: 12px; white-space: nowrap;
-    transform: translate(-50%, calc(-100% - 8px));
-    display: none;
-  }
-  details.table-view { margin-top: 8px; font-size: 12px; color: var(--text-secondary); }
-  details.table-view table { border-collapse: collapse; margin-top: 6px; }
-  details.table-view td, details.table-view th { padding: 2px 10px 2px 0; text-align: left; }
-
-  /* Top artists */
-  .hbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; margin-bottom: 10px; font-size: 13px; }
-  .hbar .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .hbar .count { color: var(--text-secondary); }
-  .hbar .meter { grid-column: 1 / -1; height: 6px; }
-
-  /* History */
-  .plays { list-style: none; margin: 0; padding: 0; }
-  .plays li {
-    display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 12px;
-    align-items: center; padding: 8px 0; border-top: 1px solid var(--grid);
-  }
-  .plays li:first-child { border-top: 0; }
-  .thumb { width: 40px; height: 40px; border-radius: 4px; background: var(--track) center / cover no-repeat; }
-  .plays .t { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .plays .a { font-size: 13px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .plays .when { font-size: 12px; color: var(--text-muted); text-align: right; }
-  .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-secondary); }
-  .badge svg { width: 10px; height: 10px; }
-  .empty { color: var(--text-muted); font-size: 14px; padding: 12px 0; }
-
-  @media (max-width: 800px) {
-    .tile { grid-column: span 6; }
-    .chart-card, .top-card { grid-column: 1 / -1; }
-    .now { grid-template-columns: 1fr; }
-    .cover { width: 100%; height: auto; aspect-ratio: 1; max-width: 320px; }
-  }
-</style>
+<link rel="stylesheet" href="static/dashboard.css">
+<script defer src="static/dashboard.js"></script>
 </head>
 <body>
 <main>
   <header>
-    <h1>Turntable</h1>
+    <h1><span class="record-mark" aria-hidden="true"></span>Turntable</h1>
     <span class="pill" id="status" role="status" aria-live="polite"></span>
-    <button id="listen" type="button" aria-pressed="false">▶ Listen live</button>
+    <button id="listen" type="button" disabled aria-pressed="false">▶ Listen live</button>
     <button id="theme" type="button" title="Toggle theme" aria-label="Toggle theme">◐</button>
     <audio id="player" preload="none"></audio>
   </header>
@@ -207,44 +21,46 @@
     <div class="cover" id="cover" aria-hidden="true"></div>
     <div class="now-meta">
       <h2 id="now-h">Now playing</h2>
-      <p class="now-title" id="title">—</p>
+      <p class="now-title" id="title">Waiting for audio</p>
       <p class="now-artist" id="artist"></p>
       <p class="now-album" id="album"></p>
       <div class="links" id="links"></div>
-      <div class="meters">
-        <div class="meter-row" id="elapsed-row">
-          <span>Elapsed</span>
-          <div class="meter" role="progressbar" aria-label="Elapsed" id="elapsed-meter"><span></span></div>
-          <span class="num" id="elapsed"></span>
-        </div>
-        <div class="meter-row" id="scrobble-row" hidden>
-          <span>Scrobble</span>
-          <div class="meter" role="progressbar" aria-label="Progress to scrobble" id="scrobble-meter"><span></span></div>
-          <span class="num" id="scrobble"></span>
-        </div>
-        <div class="meter-row">
-          <span>Input level</span>
-          <div class="meter" role="meter" aria-label="Input level" id="level-meter"><span></span><i title="Silence threshold"></i></div>
-          <span class="num" id="level"></span>
-        </div>
+    </div>
+    <div class="meters">
+      <div class="meter-row" id="elapsed-row" hidden>
+        <span>Elapsed</span>
+        <div class="meter" role="progressbar" aria-label="Elapsed" id="elapsed-meter"><span></span></div>
+        <span class="num" id="elapsed"></span>
+      </div>
+      <div class="meter-row" id="scrobble-row" hidden>
+        <span>Scrobble</span>
+        <div class="meter" role="progressbar" aria-label="Progress to scrobble" id="scrobble-meter"><span></span></div>
+        <span class="num" id="scrobble"></span>
+      </div>
+      <div class="meter-row">
+        <span>Input level</span>
+        <div class="meter" role="meter" aria-label="Input level" id="level-meter"><span></span><i title="Silence threshold"></i></div>
+        <span class="num" id="level">–</span>
       </div>
     </div>
   </section>
 
-  <section class="card tile"><div class="value num" id="s-plays">–</div><div class="label">Tracks, last 24h</div></section>
-  <section class="card tile"><div class="value num" id="s-time">–</div><div class="label">Listening time, last 24h</div></section>
-  <section class="card tile"><div class="value num" id="s-scrobbles">–</div><div class="label">Scrobbled, last 24h</div></section>
-  <section class="card tile"><div class="value num" id="s-artists">–</div><div class="label">Artists, last 7 days</div></section>
+  <dl class="card totals" aria-label="Listening statistics">
+    <div><dt>Tracks <small>Last 24 hours</small></dt><dd class="num" id="s-plays">–</dd></div>
+    <div><dt>Listening time <small>Last 24 hours</small></dt><dd class="num" id="s-time">–</dd></div>
+    <div><dt>Scrobbles <small>Last 24 hours</small></dt><dd class="num" id="s-scrobbles">–</dd></div>
+    <div><dt>Artists <small>Last 7 days</small></dt><dd class="num" id="s-artists">–</dd></div>
+  </dl>
 
   <section class="card chart-card" aria-labelledby="chart-h">
-    <h2 id="chart-h">Tracks per hour, last 24h</h2>
+    <h2 id="chart-h">Tracks per hour <small>Last 24 hours</small></h2>
     <div class="chart" id="chart"></div>
     <div class="tooltip" id="tooltip"></div>
-    <details class="table-view"><summary>Show as table</summary><div id="chart-table"></div></details>
+    <details class="table-view"><summary>Hourly breakdown</summary><div id="chart-table"></div></details>
   </section>
 
   <section class="card top-card" aria-labelledby="top-h">
-    <h2 id="top-h">Top artists, last 7 days</h2>
+    <h2 id="top-h">Top artists <small>Last 7 days</small></h2>
     <div id="top"></div>
   </section>
 
@@ -253,297 +69,5 @@
     <ul class="plays" id="history"></ul>
   </section>
 </main>
-
-<script>
-(() => {
-  const $ = (id) => document.getElementById(id);
-  const el = (tag, props = {}, ...children) => {
-    const n = Object.assign(document.createElement(tag), props);
-    for (const c of children) if (c != null) n.append(c);
-    return n;
-  };
-  const SVGNS = "http://www.w3.org/2000/svg";
-  const svg = (tag, attrs = {}) => {
-    const n = document.createElementNS(SVGNS, tag);
-    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
-    return n;
-  };
-
-  const ICONS = {
-    playing: '<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="5" fill="var(--good)"/><path d="M4.8 3.8v4.4L8.2 6z" fill="#fff"/></svg>',
-    listening: '<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="5" fill="var(--warning)"/><path d="M6 3.5v3M6 8.2v.3" stroke="#0b0b0b" stroke-width="1.4" stroke-linecap="round"/></svg>',
-    silent: '<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="none" stroke="var(--neutral)" stroke-width="1.5"/><path d="M4 6h4" stroke="var(--neutral)" stroke-width="1.5" stroke-linecap="round"/></svg>',
-    starting: '<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="none" stroke="var(--neutral)" stroke-width="1.5" stroke-dasharray="3 2"/></svg>',
-    offline: '<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="5" fill="var(--critical)"/><path d="M4.2 4.2l3.6 3.6M7.8 4.2L4.2 7.8" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/></svg>',
-  };
-  const STATUS_LABEL = {
-    playing: "Playing",
-    listening: "Hearing audio, not recognised",
-    silent: "Silent",
-    starting: "Starting",
-    offline: "Dashboard disconnected",
-  };
-  const VINYL = '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="currentColor"/><circle cx="32" cy="32" r="9" fill="var(--surface)"/><circle cx="32" cy="32" r="2" fill="currentColor"/></svg>';
-  const CHECK = '<svg viewBox="0 0 10 10"><path d="M1.5 5.2l2.3 2.3 4.7-5" fill="none" stroke="var(--good)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-
-  const fmtDur = (s) => {
-    s = Math.max(0, Math.round(s));
-    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-    return h ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${m}:${String(sec).padStart(2, "0")}`;
-  };
-  const fmtHours = (s) => {
-    const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
-    return h ? `${h}h ${m}m` : `${m}m`;
-  };
-  const fmtWhen = (ts) => {
-    const d = new Date(ts * 1000), now = new Date();
-    const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    if (d.toDateString() === now.toDateString()) return time;
-    return `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
-  };
-  const setMeter = (id, frac) => {
-    const m = $(id);
-    const pct = Math.max(0, Math.min(1, frac)) * 100;
-    m.firstElementChild.style.width = pct + "%";
-    m.setAttribute("aria-valuenow", Math.round(pct));
-  };
-
-  // ---- theme ------------------------------------------------------------
-  const savedTheme = localStorage.getItem("theme");
-  if (savedTheme) document.documentElement.dataset.theme = savedTheme;
-  $("theme").onclick = () => {
-    const cur = document.documentElement.dataset.theme
-      || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-    const next = cur === "dark" ? "light" : "dark";
-    document.documentElement.dataset.theme = next;
-    localStorage.setItem("theme", next);
-  };
-
-  // ---- live player ------------------------------------------------------
-  let streamUrl = null;
-  fetch("api/config").then((r) => r.json()).then((c) => {
-    streamUrl = c.stream_url || `${location.protocol}//${location.hostname}:${c.stream_port}${c.stream_mount}`;
-  });
-  const player = $("player");
-  $("listen").onclick = () => {
-    if (!streamUrl) return;
-    if (player.paused) {
-      // Reload so we join the live edge rather than a stale buffer.
-      player.src = streamUrl + "?t=" + Date.now();
-      player.play().catch(() => {});
-    } else {
-      player.pause();
-      player.removeAttribute("src");
-      player.load();
-    }
-  };
-  player.onplay = () => { $("listen").textContent = "■ Stop"; $("listen").setAttribute("aria-pressed", "true"); };
-  player.onpause = player.onemptied = () => { $("listen").textContent = "▶ Listen live"; $("listen").setAttribute("aria-pressed", "false"); };
-
-  // ---- now playing ------------------------------------------------------
-  let snap = null, clockSkew = 0;
-
-  function renderStatus(kind) {
-    $("status").innerHTML = ICONS[kind] || ICONS.starting;
-    $("status").append(STATUS_LABEL[kind] || kind);
-  }
-
-  function renderNow() {
-    if (!snap) return;
-    const t = snap.track;
-    document.title = t ? `${t.title} · ${t.artist}` : "Turntable";
-    $("title").textContent = t ? t.title : (snap.status === "silent" ? "Nothing playing" : "—");
-    $("artist").textContent = t ? t.artist : "";
-    $("album").textContent = t && t.album ? t.album : "";
-
-    const cover = $("cover");
-    if (t && t.cover_url) {
-      cover.style.backgroundImage = `url("${encodeURI(t.cover_url)}")`;
-      cover.innerHTML = "";
-    } else {
-      cover.style.backgroundImage = "";
-      cover.innerHTML = VINYL;
-    }
-
-    const links = $("links");
-    links.replaceChildren();
-    if (t && t.shazam_url) links.append(el("a", { href: t.shazam_url, target: "_blank", rel: "noopener", textContent: "Shazam" }));
-    if (t) links.append(el("a", {
-      href: `https://www.last.fm/music/${encodeURIComponent(t.artist)}/_/${encodeURIComponent(t.title)}`,
-      target: "_blank", rel: "noopener", textContent: "Last.fm",
-    }));
-
-    // Input level on a sqrt scale so quiet passages are still visible.
-    const max = Math.max(snap.silence_threshold * 8, 4000);
-    const lvl = snap.rms ?? 0;
-    setMeter("level-meter", Math.sqrt(lvl / max));
-    $("level-meter").querySelector("i").style.left = (Math.sqrt(snap.silence_threshold / max) * 100) + "%";
-    $("level").textContent = snap.rms == null ? "–" : String(snap.rms);
-
-    tick();
-  }
-
-  function tick() {
-    if (!snap) return;
-    const t = snap.track;
-    const now = Date.now() / 1000 - clockSkew;
-    const elapsed = t && snap.started_at ? now - snap.started_at : 0;
-
-    $("elapsed-row").hidden = !t;
-    if (t) {
-      const dur = t.duration_seconds;
-      setMeter("elapsed-meter", dur ? elapsed / dur : 0);
-      $("elapsed").textContent = dur ? `${fmtDur(elapsed)} / ${fmtDur(dur)}` : fmtDur(elapsed);
-    }
-
-    const showScrobble = !!(t && snap.lastfm_enabled && snap.scrobble_threshold);
-    $("scrobble-row").hidden = !showScrobble;
-    if (showScrobble) {
-      if (snap.scrobbled) {
-        setMeter("scrobble-meter", 1);
-        $("scrobble").innerHTML = "";
-        $("scrobble").append(el("span", { className: "badge", innerHTML: CHECK }, "Scrobbled"));
-      } else {
-        setMeter("scrobble-meter", elapsed / snap.scrobble_threshold);
-        $("scrobble").textContent = `in ${fmtDur(snap.scrobble_threshold - elapsed)}`;
-      }
-    }
-  }
-  setInterval(tick, 1000);
-
-  // ---- stats ------------------------------------------------------------
-  function renderStats(s) {
-    $("s-plays").textContent = s.plays_24h;
-    $("s-time").textContent = fmtHours(s.listening_seconds_24h);
-    $("s-scrobbles").textContent = s.scrobbles_24h;
-    $("s-artists").textContent = s.artists_7d;
-    renderChart(s.plays_per_hour);
-    renderTop(s.top_artists_7d);
-  }
-
-  function renderChart({ start, counts }) {
-    const host = $("chart");
-    const W = host.clientWidth || 600, H = 180;
-    const pad = { l: 24, r: 4, t: 8, b: 22 };
-    const iw = W - pad.l - pad.r, ih = H - pad.t - pad.b;
-    const maxV = Math.max(4, ...counts);
-    const step = maxV <= 4 ? 1 : Math.ceil(maxV / 4);
-    const top = Math.ceil(maxV / step) * step;
-    const y = (v) => pad.t + ih - (v / top) * ih;
-    const slot = iw / counts.length, gap = 2, bw = Math.max(2, slot - gap);
-
-    const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Tracks per hour over the last 24 hours" });
-    for (let v = 0; v <= top; v += step) {
-      root.append(svg("line", { class: v === 0 ? "base" : "grid", x1: pad.l, x2: W - pad.r, y1: y(v), y2: y(v) }));
-      const lbl = svg("text", { x: pad.l - 6, y: y(v) + 4, "text-anchor": "end" });
-      lbl.textContent = v;
-      root.append(lbl);
-    }
-
-    const tip = $("tooltip");
-    const label = (i) => {
-      const a = new Date((start + i * 3600) * 1000), b = new Date((start + (i + 1) * 3600) * 1000);
-      const f = (d) => d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      return `${f(a)}–${f(b)}`;
-    };
-
-    counts.forEach((n, i) => {
-      const x = pad.l + i * slot + gap / 2;
-      const h = Math.max(0, pad.t + ih - y(n));
-      // Hit target spans the full column, bigger than the mark.
-      const hit = svg("rect", { class: "hit", x: pad.l + i * slot, y: pad.t, width: slot, height: ih, fill: "transparent" });
-      const r = Math.min(4, bw / 2, h);
-      const bar = svg("path", {
-        class: "bar",
-        d: h > 0
-          ? `M${x},${pad.t + ih} V${pad.t + ih - h + r} Q${x},${pad.t + ih - h} ${x + r},${pad.t + ih - h} H${x + bw - r} Q${x + bw},${pad.t + ih - h} ${x + bw},${pad.t + ih - h + r} V${pad.t + ih} Z`
-          : "",
-      });
-      hit.addEventListener("mouseenter", () => {
-        tip.innerHTML = "";
-        tip.append(el("div", { textContent: label(i) }), el("strong", { textContent: `${n} track${n === 1 ? "" : "s"}` }));
-        const box = host.getBoundingClientRect(), card = host.parentElement.getBoundingClientRect();
-        tip.style.left = (box.left - card.left + (x + bw / 2) * (box.width / W)) + "px";
-        tip.style.top = (box.top - card.top + (pad.t + ih - h) * (box.height / H)) + "px";
-        tip.style.display = "block";
-      });
-      hit.addEventListener("mouseleave", () => { tip.style.display = "none"; });
-      root.append(hit, bar);
-
-      if (i % 6 === 0) {
-        const t = svg("text", { x: pad.l + i * slot + slot / 2, y: H - 6, "text-anchor": "middle" });
-        t.textContent = new Date((start + i * 3600) * 1000).toLocaleTimeString([], { hour: "2-digit" });
-        root.append(t);
-      }
-    });
-    host.replaceChildren(root);
-
-    const table = el("table");
-    table.append(el("tr", {}, el("th", { textContent: "Hour" }), el("th", { textContent: "Tracks" })));
-    counts.forEach((n, i) => table.append(el("tr", {}, el("td", { textContent: label(i) }), el("td", { className: "num", textContent: n }))));
-    $("chart-table").replaceChildren(table);
-  }
-
-  function renderTop(rows) {
-    const host = $("top");
-    if (!rows.length) { host.replaceChildren(el("div", { className: "empty", textContent: "Nothing yet." })); return; }
-    const max = rows[0].plays;
-    host.replaceChildren(...rows.map((r) => {
-      const m = el("div", { className: "meter" }, el("span"));
-      m.firstChild.style.width = (r.plays / max * 100) + "%";
-      return el("div", { className: "hbar" },
-        el("span", { className: "name", textContent: r.artist, title: r.artist }),
-        el("span", { className: "count num", textContent: r.plays }),
-        m);
-    }));
-  }
-
-  // ---- history ----------------------------------------------------------
-  function renderHistory(rows) {
-    const host = $("history");
-    if (!rows.length) { host.replaceChildren(el("li", { className: "empty", textContent: "No tracks recognised yet. Drop the needle." })); return; }
-    host.replaceChildren(...rows.map((p) => {
-      const thumb = el("div", { className: "thumb" });
-      if (p.cover_url) thumb.style.backgroundImage = `url("${encodeURI(p.cover_url)}")`;
-      const played = p.ended_at ? p.ended_at - p.started_at : null;
-      const when = el("div", { className: "when" },
-        el("div", { textContent: p.ended_at ? fmtWhen(p.started_at) : "Now" }),
-        played != null ? el("div", { className: "num", textContent: fmtDur(played) }) : null);
-      if (p.scrobbled) when.append(el("div", { className: "badge", innerHTML: CHECK }, "Scrobbled"));
-      return el("li", {},
-        thumb,
-        el("div", {},
-          el("div", { className: "t", textContent: p.title, title: p.title }),
-          el("div", { className: "a", textContent: [p.artist, p.album].filter(Boolean).join(" · ") })),
-        when);
-    }));
-  }
-
-  // ---- data flow --------------------------------------------------------
-  const loadStats = () => fetch("api/stats").then((r) => r.json()).then(renderStats).catch(() => {});
-  const loadHistory = () => fetch("api/history?limit=30").then((r) => r.json()).then(renderHistory).catch(() => {});
-
-  function applySnapshot(data) {
-    snap = data;
-    clockSkew = Date.now() / 1000 - data.server_time;
-    renderStatus(data.status);
-    renderNow();
-  }
-
-  function connect() {
-    const es = new EventSource("api/events");
-    es.addEventListener("status", (e) => applySnapshot(JSON.parse(e.data)));
-    es.addEventListener("history", (e) => { applySnapshot(JSON.parse(e.data)); loadHistory(); loadStats(); });
-    es.onopen = () => { loadHistory(); loadStats(); };
-    es.onerror = () => renderStatus("offline"); // EventSource reconnects on its own
-  }
-
-  renderStatus("starting");
-  connect();
-  setInterval(loadStats, 60_000);
-  let resizeTimer;
-  addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(loadStats, 150); });
-})();
-</script>
 </body>
 </html>

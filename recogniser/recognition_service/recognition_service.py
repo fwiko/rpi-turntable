@@ -136,7 +136,13 @@ class RecognitionService:
         self.state.last_rms = rms
         self.state.last_check_at = time.time()
 
+        if rms is None:
+            self.state.reset_detection()
+            self.state.silent_count = 0
+            return False
+
         if self.audio_processor.is_silent(rms):
+            self.state.reset_detection()
             await self.handle_silence()
             return False
 
@@ -144,6 +150,7 @@ class RecognitionService:
 
         track = await self.recogniser.recognise(file_path)
         if not track:
+            self.state.reset_detection()
             self.state.status = "playing" if self.state.current_track else "listening"
             return False
 
