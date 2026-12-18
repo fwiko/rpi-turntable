@@ -71,6 +71,10 @@ class RecognitionService:
             "scrobble_threshold": threshold,
             "lastfm_enabled": self.lastfm is not None,
             "rms": s.last_rms,
+            "peak": s.last_peak,
+            # PCM16 full scale is 32768; peaks at/above 32000 are within
+            # roughly 0.2 dB of the ceiling and indicate clipping risk.
+            "clipping": s.last_peak is not None and s.last_peak >= 32000,
             "silence_threshold": self.config.silence_rms_threshold,
             "last_check_at": s.last_check_at,
             "last_match_at": s.last_match_at,
@@ -153,14 +157,19 @@ class RecognitionService:
     # ---- main loop --------------------------------------------------------
 
     async def process_audio_file(self, file_path: str) -> bool:
-        rms = await self.run_blocking(self.audio_processor.rms, file_path)
-        self.state.last_rms = rms
+        levels = await self.run_blocking(self.audio_processor.levels, file_path)
         self.state.last_check_at = time.time()
 
-        if rms is None:
+        if levels is None:
+            self.state.last_rms = None
+            self.state.last_peak = None
             self.state.reset_detection()
             self.state.silent_count = 0
             return False
+
+        rms, peak = levels
+        self.state.last_rms = rms
+        self.state.last_peak = peak
 
         if self.audio_processor.is_silent(rms):
             self.state.reset_detection()
@@ -168,6 +177,13 @@ class RecognitionService:
             return False
 
         self.state.silent_count = 0
+
+        # Tell connected dashboards about fresh audio immediately. A Shazam
+        # lookup may take several seconds (or reach its timeout); the meter and
+        # "Listening for a track" state should not wait for that result.
+        if self.state.current_track is None:
+            self.state.status = "listening"
+        self.publish("status")
 
         track = await self.recogniser.recognise(file_path)
         if not track:

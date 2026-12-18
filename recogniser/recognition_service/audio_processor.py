@@ -4,7 +4,7 @@ import os
 import time
 import wave
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from .config import Config
 
@@ -15,7 +15,8 @@ class AudioProcessor:
     def __init__(self, config: Config):
         self.config = config
 
-    def rms(self, path: str) -> Optional[int]:
+    def levels(self, path: str) -> Optional[Tuple[int, int]]:
+        """Return (RMS, peak absolute sample) for a complete WAV snippet."""
         try:
             with open(path, "rb") as source, wave.open(source, "rb") as wf:
                 frame_count = wf.getnframes()
@@ -27,10 +28,15 @@ class AudioProcessor:
                 frames = wf.readframes(frame_count)
                 if len(frames) != size:
                     return None
-                return audioop.rms(frames, wf.getsampwidth())
+                width = wf.getsampwidth()
+                return audioop.rms(frames, width), audioop.max(frames, width)
         except Exception as e:
             log.warning("Error reading %s: %s", path, e)
             return None
+
+    def rms(self, path: str) -> Optional[int]:
+        levels = self.levels(path)
+        return levels[0] if levels else None
 
     def is_silent(self, rms: int) -> bool:
         return rms < self.config.silence_rms_threshold

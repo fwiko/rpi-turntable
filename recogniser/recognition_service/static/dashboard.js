@@ -453,6 +453,10 @@
     setMeter("level-meter", Math.sqrt(lvl / max));
     $("level-meter").querySelector("i").style.left = (Math.sqrt(snap.silence_threshold / max) * 100) + "%";
     $("level").textContent = snap.rms == null ? "–" : String(snap.rms);
+    const clipping = snap.clipping === true;
+    $("level-meter").classList.toggle("clipping", clipping);
+    $("gain-warning").hidden = !clipping;
+    $("level").title = snap.peak == null ? "" : `Peak sample ${snap.peak}`;
 
     tick();
   }

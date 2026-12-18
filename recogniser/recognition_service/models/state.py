@@ -19,6 +19,7 @@ class State:
     # Diagnostics surfaced on the dashboard
     status: str = "starting"  # starting | silent | listening | playing
     last_rms: Optional[int] = None
+    last_peak: Optional[int] = None
     last_check_at: Optional[float] = None
     last_match_at: Optional[float] = None
 

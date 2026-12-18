@@ -130,6 +130,9 @@ small { font-size: 12px; font-weight: 400; color: var(--muted); letter-spacing: 
   color: var(--secondary); font-size: 13px; font-variant-numeric: tabular-nums; text-align: right;
 }
 .gain-controls { display: grid; grid-template-columns: auto minmax(0, 1fr) 50px; align-items: center; gap: 10px; }
+.gain-copy .gain-warning { margin: 6px 0 0; color: var(--critical); font-weight: 600; }
+.gain-copy .gain-warning[hidden] { display: none; }
+.meter.clipping > span { background: var(--critical); }
 .sonos-feedback { grid-column: 1 / -1; margin: -5px 0 0; color: var(--secondary); font-size: 13px; }
 .sonos-feedback:empty { display: none; }
 .sonos-feedback.error { color: var(--critical); }
