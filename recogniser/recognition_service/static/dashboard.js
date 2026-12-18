@@ -140,6 +140,7 @@
   // ---- optional Sonos output --------------------------------------------
   const sonos = $("sonos"), sonosRoom = $("sonos-room");
   const sonosPlay = $("sonos-play"), sonosStop = $("sonos-stop"), sonosFeedback = $("sonos-feedback");
+  const sonosVolume = $("sonos-volume"), sonosVolumeValue = $("sonos-volume-value");
   let sonosRooms = [], sonosActiveRoom = null, sonosBusy = false;
 
   function setSonosFeedback(message, failed = false) {
@@ -152,6 +153,17 @@
     sonosRoom.disabled = !ready;
     sonosPlay.disabled = !ready;
     sonosStop.disabled = !ready;
+    const selected = sonosRooms.find((room) => room.name === sonosRoom.value);
+    const hasVolume = !!selected && typeof selected.volume === "number";
+    sonosVolume.disabled = !ready || !hasVolume;
+    if (hasVolume) {
+      if (!sonosBusy) {
+        sonosVolume.value = String(selected.volume);
+        sonosVolumeValue.textContent = selected.volume;
+      }
+    } else {
+      sonosVolumeValue.textContent = "–";
+    }
   }
 
   async function loadSonos(refresh = false) {
@@ -172,6 +184,7 @@
       const names = sonosRooms.map((room) => room.name);
       if (names.includes(previous)) sonosRoom.value = previous;
       else if (sonosActiveRoom && names.includes(sonosActiveRoom)) sonosRoom.value = sonosActiveRoom;
+      if (!sonosRoom.value && names.length) sonosRoom.value = names[0];
       if (data.error) setSonosFeedback(data.error, true);
     } catch (error) {
       // An optional feature must not interfere with the rest of the dashboard.
@@ -185,20 +198,34 @@
     }
   }
 
-  async function sonosCommand(action, room) {
+  async function sonosCommand(action, room, volume = null) {
     if (!room || sonosBusy) return;
     sonosBusy = true;
     renderSonosControls();
-    setSonosFeedback(action === "play" ? `Starting on ${room}…` : `Stopping ${room}…`);
+    const pending = {
+      play: `Starting on ${room}…`,
+      stop: `Stopping ${room}…`,
+      volume: `Setting ${room} volume to ${volume}…`,
+    };
+    setSonosFeedback(pending[action] || `Updating ${room}…`);
     try {
+      const payload = action === "volume" ? { room, volume } : { room };
       const response = await fetch(`api/sonos/${action}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ room }),
+        body: JSON.stringify(payload),
       });
       let data = {};
       try { data = await response.json(); } catch { /* handled below */ }
       if (!response.ok || data.ok === false) throw new Error(data.error || `Sonos request failed (${response.status})`);
+      if (action === "volume") {
+        const selected = sonosRooms.find((item) => item.name === data.room);
+        if (selected) selected.volume = data.volume;
+        sonosVolume.value = String(data.volume);
+        sonosVolumeValue.textContent = data.volume;
+        setSonosFeedback(`${data.room} volume set to ${data.volume}.`);
+        return;
+      }
       sonosActiveRoom = action === "play" ? data.room : null;
       setSonosFeedback(action === "play" ? `Playing the turntable on ${data.room}.` : `Stopped Sonos playback in ${data.room}.`);
     } catch (error) {
@@ -211,6 +238,82 @@
 
   sonosPlay.onclick = () => sonosCommand("play", sonosRoom.value);
   sonosStop.onclick = () => sonosCommand("stop", sonosActiveRoom || sonosRoom.value);
+  sonosRoom.onchange = () => {
+    sonosVolumeValue.textContent = "…";
+    renderSonosControls();
+  };
+  sonosVolume.oninput = () => { sonosVolumeValue.textContent = sonosVolume.value; };
+  sonosVolume.onchange = () => sonosCommand("volume", sonosRoom.value, Number(sonosVolume.value));
+
+  // ---- turntable software preamplifier ----------------------------------
+  const gainCard = $("input-gain-card"), gainSlider = $("gain-slider"), gainValue = $("gain-value");
+  const gainFeedback = $("gain-feedback");
+  let gainReady = false, gainBusy = false, gainCommitted = 0;
+
+  const fmtGain = (db) => `${Number(db).toFixed(Number.isInteger(Number(db)) ? 0 : 1)} dB`;
+  function setGainFeedback(message, failed = false) {
+    gainFeedback.textContent = message || "";
+    gainFeedback.classList.toggle("error", failed);
+  }
+  function renderGainControls() {
+    gainSlider.disabled = !gainReady || gainBusy;
+  }
+  function showGain(db) {
+    gainCommitted = Math.round(Number(db));
+    gainSlider.value = String(gainCommitted);
+    gainValue.textContent = fmtGain(db);
+  }
+
+  async function loadGain() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetch("api/gain", { signal: controller.signal });
+      let data = {};
+      try { data = await response.json(); } catch { /* handled below */ }
+      if (!response.ok || data.ok === false) throw new Error(data.error || "Input gain control unavailable");
+      gainReady = true;
+      gainSlider.min = String(data.min_db);
+      gainSlider.max = String(data.max_db);
+      showGain(data.gain_db);
+      gainCard.hidden = false;
+    } catch {
+      gainReady = false;
+      gainCard.hidden = true;
+    } finally {
+      clearTimeout(timer);
+      renderGainControls();
+    }
+  }
+
+  async function saveGain(gainDb) {
+    if (!gainReady || gainBusy) return;
+    gainBusy = true;
+    renderGainControls();
+    setGainFeedback(`Setting input gain to ${fmtGain(gainDb)}…`);
+    try {
+      const response = await fetch("api/gain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gain_db: gainDb }),
+      });
+      let data = {};
+      try { data = await response.json(); } catch { /* handled below */ }
+      if (!response.ok || data.ok === false) throw new Error(data.error || "Could not change input gain");
+      showGain(data.gain_db);
+      setGainFeedback(`Input gain is ${fmtGain(data.gain_db)} (${Number(data.linear).toFixed(2)}×).`);
+    } catch (error) {
+      gainSlider.value = String(gainCommitted);
+      gainValue.textContent = fmtGain(gainCommitted);
+      setGainFeedback(error.message || "Could not change input gain.", true);
+    } finally {
+      gainBusy = false;
+      renderGainControls();
+    }
+  }
+
+  gainSlider.oninput = () => { gainValue.textContent = fmtGain(gainSlider.value); };
+  gainSlider.onchange = () => saveGain(Number(gainSlider.value));
 
   // ---- now playing ------------------------------------------------------
   let snap = null, clockSkew = 0;
@@ -415,6 +518,7 @@
   renderStatus("starting");
   connect();
   loadSonos();
+  loadGain();
   setInterval(() => { loadSonos(true); }, 30_000);
   setInterval(loadStats, 60_000);
   let resizeTimer;

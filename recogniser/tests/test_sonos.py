@@ -19,7 +19,19 @@ class FakeDevice:
     def __init__(self, name, coordinator=True):
         self.player_name = name
         self.is_coordinator = coordinator
+        self._volume = 25
+        self.refuse_volume = False
         self.calls = []
+
+    @property
+    def volume(self):
+        return self._volume
+
+    @volume.setter
+    def volume(self, value):
+        if self.refuse_volume:
+            raise OSError("speaker unplugged")
+        self._volume = value
 
     def play_uri(self, uri, **kwargs):
         self.calls.append(("play_uri", uri, kwargs))
@@ -70,7 +82,10 @@ class SonosControllerTests(unittest.TestCase):
         status = self.controller.status()
         self.assertTrue(status["enabled"])
         self.assertTrue(status["available"])
-        self.assertEqual(status["rooms"], [{"name": "Bedroom"}, {"name": "Living Room"}])
+        self.assertEqual(
+            status["rooms"],
+            [{"name": "Bedroom", "volume": 25}, {"name": "Living Room", "volume": 25}],
+        )
         self.assertIsNone(status["error"])
         self.discover.assert_called_once_with(timeout=3)
 
@@ -132,6 +147,26 @@ class SonosControllerTests(unittest.TestCase):
         self.discover.return_value = [bedroom]
         self.assertEqual(self.controller.stop("Bedroom"), {"ok": True, "room": "Bedroom", "playing": False})
         self.assertEqual(bedroom.calls, [("stop",)])
+
+    def test_set_volume_validates_range_and_updates_soco_device(self):
+        bedroom = FakeDevice("Bedroom")
+        self.discover.return_value = [bedroom]
+        self.assertEqual(
+            self.controller.set_volume("Bedroom", 47),
+            {"ok": True, "room": "Bedroom", "volume": 47},
+        )
+        self.assertEqual(bedroom.volume, 47)
+        self.assertEqual(self.controller.status()["rooms"], [{"name": "Bedroom", "volume": 47}])
+        for invalid in (-1, 101, 12.5, True, "20"):
+            with self.assertRaises(ValueError):
+                self.controller.set_volume("Bedroom", invalid)
+
+    def test_set_volume_errors_become_controller_errors(self):
+        bedroom = FakeDevice("Bedroom")
+        bedroom.refuse_volume = True
+        self.discover.return_value = [bedroom]
+        with self.assertRaisesRegex(SonosError, "could not change the volume on Bedroom"):
+            self.controller.set_volume("Bedroom", 10)
 
 
 if __name__ == "__main__":

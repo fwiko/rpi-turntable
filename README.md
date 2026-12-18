@@ -24,11 +24,12 @@ The recogniser serves a web dashboard on port **8081**:
 
 - **Now playing:** cover art, album, elapsed time, progress towards the Last.fm scrobble point, and a live input-level meter showing the silence threshold.
 - **Listen live:** plays audio in the browser through the dashboard’s `live.mp3` route. When sharing the dashboard through Tailscale, forwarding the dashboard port (8081) also carries the audio.
-- **Sonos output (optional):** when Sonos control is enabled and speakers are detected, a room selector and **Play on Sonos** / **Stop Sonos** buttons appear. See [Sonos direct output](#sonos-direct-output-optional).
+- **Sonos output (optional):** when Sonos control is enabled and speakers are detected, a room selector, **room volume slider**, and **Play on Sonos** / **Stop Sonos** buttons appear. See [Sonos direct output](#sonos-direct-output-optional).
+- **Turntable input gain:** a software preamplifier slider boosts or attenuates the turntable signal before it is encoded into the stream. It affects both the browser and Sonos. See [Turntable input amplification](#turntable-input-amplification).
 - **Stats:** tracks, listening time and scrobbles over the last 24h, a tracks-per-hour chart and top artists for the last 7 days.
 - **Recently played:** the play history, kept in SQLite on the `data` volume so it survives restarts.
 
-It updates live over Server-Sent Events. The JSON API is available too: `/api/status`, `/api/history?limit=N`, `/api/stats`, `/api/config`, `/api/events` (SSE), `/api/sonos`, `/api/sonos/play`, `/api/sonos/stop` and `/healthz`.
+It updates live over Server-Sent Events. The JSON API is available too: `/api/status`, `/api/history?limit=N`, `/api/stats`, `/api/config`, `/api/gain`, `/api/events` (SSE), `/api/sonos`, `/api/sonos/play`, `/api/sonos/stop`, `/api/sonos/volume` and `/healthz`.
 
 The raw-snippet browser on port 8080 is now opt-in: `docker compose --profile debug up -d`.
 
@@ -52,10 +53,11 @@ docker compose up -d --build music-recogniser
 
 How it works:
 
-- On load and every 30 seconds the dashboard requests `/api/sonos`. The backend uses `soco.discover()` over SSDP to detect Sonos players on the LAN. Only group coordinators are returned as rooms. If the feature is disabled or no rooms are detected, the card stays hidden.
+- On load and every 30 seconds the dashboard requests `/api/sonos`. The backend uses `soco.discover()` over SSDP to detect Sonos players on the LAN. Only group coordinators are returned as rooms, together with each room's current volume. If the feature is disabled or no rooms are detected, the card stays hidden.
 - Choose a room and press **Play on Sonos**. The browser sends `POST /api/sonos/play` with `{"room":"Living Room"}`. The recogniser finds that discovered room and calls SoCo's `play_uri(..., title="Turntable", start=True)`, which sends `AVTransport.SetAVTransportURI` with the configured `x-rincon-mp3radio://` URI followed by `AVTransport.Play`.
 - Sonos then fetches the MP3 stream from Icecast directly. The audio does not flow through the browser or through the recogniser process.
 - **Stop Sonos** sends `POST /api/sonos/stop` with the room that was started and calls SoCo's `stop()` on it.
+- The **Volume** slider is independent of the turntable preamplifier. Releasing it sends `POST /api/sonos/volume` with `{"room":"Living Room","volume":35}`. The backend calls SoCo to set that coordinator's own speaker volume; it does not alter the Icecast stream or the browser player. In a grouped set each member keeps its own volume, just as in the Sonos app.
 - To play on several speakers, group them in the Sonos app first. Sonos exposes the group's coordinator as the room; sending Play to it plays every member. Rooms can be grouped or ungrouped while playback continues. This feature does not change Sonos groups itself.
 
 The recogniser service uses `network_mode: host` so SoCo's SSDP multicast discovery works on Linux. In the previous bridge network the container received no SSDP replies. Its Icecast connection uses the host-local address `http://127.0.0.1:8000` through `ICECAST_URL`; the dashboard still listens directly on host port 8081. This also means the dashboard and its Sonos control endpoints have **no authentication** and are reachable by anyone who can reach port 8081 on the LAN/Tailnet. Disable the feature with `SONOS_ENABLED=false` (the default) when it is not wanted.
@@ -70,9 +72,37 @@ curl -sS -X POST http://127.0.0.1:8081/api/sonos/play \
   -H 'Content-Type: application/json' -d '{"room":"Living Room"}'
 curl -sS -X POST http://127.0.0.1:8081/api/sonos/stop \
   -H 'Content-Type: application/json' -d '{"room":"Living Room"}'
+curl -sS -X POST http://127.0.0.1:8081/api/sonos/volume \
+  -H 'Content-Type: application/json' -d '{"room":"Living Room","volume":35}'
 ```
 
 The Sonos controls are independent of AirConnect: the turntable goes directly from Icecast to Sonos through SoCo and does not use an AirPlay bridge.
+
+Turntable input amplification
+-----------------------------
+
+The **Turntable input gain** card controls a software preamplifier inside Liquidsoap, *before* the MP3 encoder and Icecast output. Raising it makes quiet records louder for every consumer of the stream: the dashboard's **Listen live**, Sonos direct playback, and any Sonos radio station you previously saved for `http://<pi>:8000/live.mp3`. It is not a browser-only volume control.
+
+- Liquidsoap runs `amplify(gain, stream)` on the turntable input. Its initial linear factor comes from `INPUT_GAIN` in `.env` (`1.0` = 0 dB/unity, `2.0` ≈ +6 dB, `4.0` ≈ +12 dB). The compose default is `1.0`.
+- The dashboard requests `GET /api/gain` on load. Moving the slider previews the value; releasing it sends `POST /api/gain` with JSON such as `{"gain_db": 6}`. The backend converts dB to a linear factor (`10 ** (dB / 20)`) and sets Liquidsoap's `input_gain` interactive variable over its local control socket. The slider accepts 0–24 dB.
+- The backend reads the actual value back from Liquidsoap. If the control socket is unavailable, the optional gain card stays hidden and the rest of the dashboard continues to work.
+- Liquidsoap persists the chosen value in `interactive.json` on the new `source_state` Docker volume mounted at `/state`. The slider value therefore survives source-stream and Pi restarts; `INPUT_GAIN` is the initial value when no saved setting exists yet. To return to unity simply move the slider to **0 dB**.
+- The control socket is Liquidsoap's telnet-style server inside `source-stream`. Compose publishes it only as `127.0.0.1:${INPUT_GAIN_CONTROL_PORT:-12345}:1234`, so it is reachable only from the Docker host (where the host-networked recogniser runs), not from the LAN. Change `INPUT_GAIN_CONTROL_PORT` in `.env` if 12345 is already used on the host.
+- Software gain cannot repair a signal that is already clipping at the USB interface. Start with a few dB at a time and listen for distortion; if loud passages sound harsh, lower the gain or the turntable/interface input level. The amplification also raises the signal the recogniser and segmenter see.
+
+```bash
+# Read the current preamplifier state
+curl -sS http://127.0.0.1:8081/api/gain
+# Set +6 dB of software gain (the slider also accepts whole dB values 0–24)
+curl -sS -X POST http://127.0.0.1:8081/api/gain \
+  -H 'Content-Type: application/json' -d '{"gain_db":6}'
+```
+
+Rebuild instructions: a fresh checkout uses `docker compose up -d --build`. An existing installation upgrading to this feature should rebuild **both** affected services so the new Liquidsoap script and Python backend are in place:
+
+```bash
+docker compose up -d --build source-stream music-recogniser
+```
 
 System overview
 -----------------------
@@ -84,6 +114,7 @@ System overview
    - Last.fm integration via [`lastfm.LastFm`](recogniser/recognition_service/lastfm.py)
    - Main service loop: [`recognition_service.RecognitionService`](recogniser/recognition_service/recognition_service.py)
    - Optional Sonos discovery and playback via [`sonos.SonosController`](recogniser/recognition_service/sonos.py) and the API routes in [`web.py`](recogniser/recognition_service/web.py)
+   - Live Liquidsoap preamplifier control via [`gain.InputGainController`](recogniser/recognition_service/gain.py)
 4. Optional: pressing **Play on Sonos** on the dashboard asks the selected Sonos coordinator to pull the Icecast MP3 stream directly as a live radio source.
 
 ### Example Output (Recogniser)
@@ -112,6 +143,8 @@ Configuration values live in [`config.Config`](recogniser/recognition_service/co
 | `ICECAST_SOURCE_PASSWORD` / `ICECAST_ADMIN_PASSWORD` | `hackme` / `admin` | Icecast credentials, shared by all services. |
 | `ALSA_DEVICE` | `plughw:0,0` | Capture device for Liquidsoap (`arecord -l`). |
 | `PUBLIC_STREAM_URL` | blank | Leave blank to use the dashboard’s own stream, or set a browser-accessible URL to override it. |
+| `INPUT_GAIN` | `1.0` | Initial linear software preamplifier for Liquidsoap before encoding: `1.0` = 0 dB, `2.0` ≈ +6 dB, `4.0` ≈ +12 dB. Once changed in the dashboard the saved `source_state` value takes precedence. |
+| `INPUT_GAIN_CONTROL_PORT` | `12345` | Host-loopback port mapped to Liquidsoap's control socket on internal port 1234. Change only if the host port conflicts (the recogniser reads this too). |
 | `SONOS_ENABLED` | `false` | Opt in to the dashboard's Sonos room selector, Play/Stop controls and SoCo discovery. |
 | `SONOS_STREAM_URL` | blank | URI sent to the selected Sonos coordinator. When enabled, set it to `x-rincon-mp3radio://http://<pi-lan-ip>:8000/live.mp3`, as in `.env.example`. |
 | `SONOS_DISCOVERY_TIMEOUT` | `3` | Seconds allowed for SoCo SSDP discovery (clamped to 1–30 in the controller). |

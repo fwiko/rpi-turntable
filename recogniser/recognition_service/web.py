@@ -7,6 +7,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 from .config import Config
 from .events import EventHub
+from .gain import GainError, InputGainController
 from .history import History
 from .sonos import SonosController, SonosDisabledError, SonosError, SonosRoomNotFound
 
@@ -21,16 +22,22 @@ def create_app(
     history: History,
     events: EventHub,
     sonos: SonosController | None = None,
+    gain: InputGainController | None = None,
 ) -> web.Application:
     sonos = sonos or SonosController(config)
+    gain = gain or InputGainController(config)
 
-    async def requested_room(request) -> str:
+    async def request_payload(request) -> dict:
         try:
             payload = await request.json()
         except Exception as exc:
             raise ValueError("Request body must be JSON") from exc
         if not isinstance(payload, dict):
             raise ValueError("Request body must be a JSON object")
+        return payload
+
+    async def requested_room(request) -> str:
+        payload = await request_payload(request)
         room = payload.get("room")
         if not isinstance(room, str) or not room.strip() or len(room) > 128:
             raise ValueError("Choose a Sonos room")
@@ -116,6 +123,47 @@ def create_app(
             return sonos_error(exc)
         return web.json_response(result)
 
+    async def sonos_volume(request):
+        try:
+            payload = await request_payload(request)
+            room = payload.get("room")
+            if not isinstance(room, str) or not room.strip() or len(room) > 128:
+                raise ValueError("Choose a Sonos room")
+            volume = payload.get("volume")
+            if isinstance(volume, bool):
+                raise ValueError("volume must be an integer from 0 to 100")
+            try:
+                number = float(volume)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("volume must be an integer from 0 to 100") from exc
+            if not number.is_integer() or not 0 <= number <= 100:
+                raise ValueError("volume must be an integer from 0 to 100")
+            result = await asyncio.to_thread(sonos.set_volume, room.strip(), int(number))
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except SonosError as exc:
+            return sonos_error(exc)
+        return web.json_response(result)
+
+    async def input_gain_status(_request):
+        try:
+            result = await gain.status()
+        except GainError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=503)
+        return web.json_response({"ok": True, **result})
+
+    async def input_gain_set(request):
+        try:
+            payload = await request_payload(request)
+            if "gain_db" not in payload:
+                raise ValueError("gain_db is required")
+            result = await gain.set_gain_db(payload["gain_db"])
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except GainError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=503)
+        return web.json_response({"ok": True, **result})
+
     async def sse(request):
         resp = web.StreamResponse(
             headers={
@@ -155,6 +203,9 @@ def create_app(
     app.router.add_get("/api/sonos", sonos_status)
     app.router.add_post("/api/sonos/play", sonos_play)
     app.router.add_post("/api/sonos/stop", sonos_stop)
+    app.router.add_post("/api/sonos/volume", sonos_volume)
+    app.router.add_get("/api/gain", input_gain_status)
+    app.router.add_post("/api/gain", input_gain_set)
     app.router.add_get("/api/events", sse)
     app.router.add_get("/healthz", health)
     app.router.add_static("/static", STATIC_DIR)

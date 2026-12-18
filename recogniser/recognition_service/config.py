@@ -56,6 +56,11 @@ class Config:
         default_factory=lambda: _env_int("SONOS_DISCOVERY_TIMEOUT", 3)
     )
 
+    # Host-loopback port for the Liquidsoap input-gain control socket.
+    input_gain_control_port: int = field(
+        default_factory=lambda: _env_int("INPUT_GAIN_CONTROL_PORT", 12345)
+    )
+
     min_file_size: int = 200_000
     max_snippets: int = 5
     min_file_age: int = 3

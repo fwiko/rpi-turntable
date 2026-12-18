@@ -23,9 +23,17 @@ services:
       - icecast-stream
     devices:
       - /dev/snd:/dev/snd
+    volumes:
+      - source_state:/state
+    # Liquidsoap's unauthenticated control socket is reachable only from this
+    # Docker host's loopback, where the recogniser's gain API connects to it.
+    ports:
+      - "127.0.0.1:${INPUT_GAIN_CONTROL_PORT:-12345}:1234"
     environment:
       ICECAST_SOURCE_PASSWORD: ${ICECAST_SOURCE_PASSWORD:-hackme}
       ALSA_DEVICE: ${ALSA_DEVICE:-plughw:0,0}
+      # Initial linear software preamplifier: 1.0 = unity, 2.0 = +6 dB.
+      INPUT_GAIN: ${INPUT_GAIN:-1.0}
     restart: unless-stopped
 
   music-recogniser:
@@ -53,6 +61,7 @@ services:
       SONOS_ENABLED: ${SONOS_ENABLED:-false}
       SONOS_STREAM_URL: ${SONOS_STREAM_URL:-}
       SONOS_DISCOVERY_TIMEOUT: ${SONOS_DISCOVERY_TIMEOUT:-3}
+      INPUT_GAIN_CONTROL_PORT: ${INPUT_GAIN_CONTROL_PORT:-12345}
     restart: unless-stopped
 
   # Debug helper: browse/download the raw snippets on :8080.
@@ -72,3 +81,4 @@ services:
 volumes:
   audio:
   data:
+  source_state:

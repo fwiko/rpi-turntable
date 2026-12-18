@@ -101,7 +101,14 @@ class SonosController:
         except SonosError as exc:
             result["error"] = str(exc)
             return result
-        result["rooms"] = [{"name": name} for name in devices]
+        rooms = []
+        for name, device in devices.items():
+            try:
+                volume = int(device.volume)
+            except Exception:
+                volume = None
+            rooms.append({"name": name, "volume": volume})
+        result["rooms"] = rooms
         result["available"] = bool(devices)
         return result
 
@@ -156,3 +163,21 @@ class SonosController:
 
         log.info("Asked Sonos room '%s' to stop", name)
         return {"ok": True, "room": name, "playing": False}
+
+    def set_volume(self, room: str, volume: int) -> dict:
+        if not self.enabled:
+            raise SonosDisabledError("Sonos control is disabled")
+        if isinstance(volume, bool) or not isinstance(volume, int) or not 0 <= volume <= 100:
+            raise ValueError("volume must be an integer from 0 to 100")
+
+        name, device = self._resolve(room)
+        try:
+            device.volume = volume
+        except Exception as exc:
+            log.warning("Sonos refused volume change on %s: %s", name, exc)
+            with self._lock:
+                self._cache_at = 0.0
+            raise SonosError(f"Sonos could not change the volume on {name}: {exc}") from exc
+
+        log.info("Set Sonos room '%s' volume to %d", name, volume)
+        return {"ok": True, "room": name, "volume": volume}

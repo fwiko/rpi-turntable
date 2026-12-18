@@ -53,10 +53,26 @@
     <div class="sonos-controls">
       <label for="sonos-room">Room</label>
       <select id="sonos-room" aria-label="Sonos room" disabled></select>
+      <label for="sonos-volume">Volume</label>
+      <input id="sonos-volume" class="slider sonos-slider" type="range" min="0" max="100" step="1" value="0" disabled>
+      <output id="sonos-volume-value" for="sonos-volume">–</output>
       <button id="sonos-play" type="button" disabled>▶ Play on Sonos</button>
       <button id="sonos-stop" type="button" disabled>■ Stop Sonos</button>
     </div>
     <p class="sonos-feedback" id="sonos-feedback" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="card gain-card" id="input-gain-card" aria-labelledby="gain-h" hidden>
+    <div class="gain-copy">
+      <h2 id="gain-h">Turntable input gain</h2>
+      <p>Software preamplifier before streaming. Affects the browser and Sonos; boost quietly, since too much can distort.</p>
+    </div>
+    <div class="gain-controls">
+      <label for="gain-slider">Gain</label>
+      <input id="gain-slider" class="slider gain-slider" type="range" min="0" max="24" step="1" value="0" disabled>
+      <output id="gain-value" for="gain-slider">–</output>
+    </div>
+    <p class="sonos-feedback" id="gain-feedback" role="status" aria-live="polite"></p>
   </section>
 
   <dl class="card totals" aria-label="Listening statistics">
