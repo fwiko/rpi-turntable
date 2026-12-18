@@ -165,3 +165,5 @@ Configuration values live in [`config.Config`](recogniser/recognition_service/co
 | `TZ` | `Europe/London` | Timezone for logs. |
 
 Other tunables (`min_file_size`, `min_file_age`, `max_snippets`, scrobble thresholds) are defined in `Config`.
+
+Recognition resilience: each Shazam lookup is bounded by `RECOGNITION_TIMEOUT_SECONDS`. If it times out, the lookup is cancelled, the Shazamio client's pooled HTTP connections are closed, and a fresh client is created for the next snippet. This prevents cancelled retry requests from leaving stale aiohttp sessions around during an upstream slowdown. Fresh input levels and the listening state are published before the lookup begins, so meter updates continue independently. Short restarts preserve an in-progress history entry through `RESUME_WINDOW_SECONDS`, and zero-length shutdown artefacts are excluded from recent plays and statistics.

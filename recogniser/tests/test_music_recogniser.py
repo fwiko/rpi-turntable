@@ -7,6 +7,7 @@ from recognition_service.music_recogniser import MusicRecogniser
 class HangingShazam:
     def __init__(self):
         self.cancelled = False
+        self.closed = False
 
     async def recognize(self, _path):
         try:
@@ -14,6 +15,9 @@ class HangingShazam:
         except asyncio.CancelledError:
             self.cancelled = True
             raise
+
+    async def close(self):
+        self.closed = True
 
 
 class FailingShazam:
@@ -32,8 +36,26 @@ class MusicRecogniserTimeoutTests(unittest.IsolatedAsyncioTestCase):
         elapsed = asyncio.get_running_loop().time() - startup
         self.assertIsNone(result)
         self.assertTrue(shazam.cancelled)
+        self.assertTrue(shazam.closed)
         self.assertLess(elapsed, 1.5)
         self.assertIn("timed out", "\n".join(logs.output).lower())
+
+    async def test_timed_out_owned_client_is_closed_and_recreated(self):
+        created = []
+
+        def factory():
+            client = HangingShazam()
+            created.append(client)
+            return client
+
+        recogniser = MusicRecogniser(timeout=1.0, shazam_factory=factory)
+        self.assertEqual(len(created), 1)
+        with self.assertLogs("recognition_service.music_recogniser", level="WARNING"):
+            self.assertIsNone(await recogniser.recognise("snippet.mp3"))
+        self.assertTrue(created[0].closed)
+        self.assertEqual(len(created), 2)
+        self.assertIs(recogniser.shazam, created[1])
+        self.assertFalse(created[1].closed)
 
     async def test_recognition_errors_still_return_none(self):
         recogniser = MusicRecogniser(timeout=1, shazam=FailingShazam())
