@@ -159,6 +159,7 @@ Configuration values live in [`config.Config`](recogniser/recognition_service/co
 | `SILENCE_RMS_THRESHOLD` | `500` | RMS below which a snippet counts as silence. The dashboard's level meter helps you tune it. |
 | `DEBOUNCE_REQUIRED` | `2` | Number of matching recognitions in a row needed before a track is accepted. |
 | `RECOGNITION_TIMEOUT_SECONDS` | `15` | Maximum time one Shazam lookup may take (clamped to 1–120 seconds). A hung lookup is cancelled so meter updates, silence detection and later snippets keep running. |
+| `RESUME_WINDOW_SECONDS` | `300` | After a recogniser restart, continue the unfinished history entry if it began within this many seconds (clamped to 0–86400; `0` disables resuming). Prevents container rebuilds from splitting one record into duplicate or zero-length plays. Older unfinished entries are closed and excluded from history/statistics. |
 | `TZ` | `Europe/London` | Timezone for logs. |
 
 Other tunables (`min_file_size`, `min_file_age`, `max_snippets`, scrobble thresholds) are defined in `Config`.

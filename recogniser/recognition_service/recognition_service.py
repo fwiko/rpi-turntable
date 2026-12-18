@@ -27,6 +27,27 @@ class RecognitionService:
         self.lastfm = LastFm(config) if config.lastfm_enabled else None
         self.state = State()
         self._last_processed: Optional[str] = None
+        self._restore_open_play()
+
+    def _restore_open_play(self):
+        """Continue a recently recognised record across a short app restart."""
+        max_age = max(0.0, min(float(self.config.resume_window_seconds), 86_400.0))
+        row = self.history.resume_open_play(max_age)
+        if not row:
+            return
+        track = Track(
+            artist=row["artist"],
+            title=row["title"],
+            duration_seconds=row["duration"],
+            album=row["album"],
+            cover_url=row["cover_url"],
+            shazam_url=row["shazam_url"],
+        )
+        self.state.current_track = track
+        self.state.start_time = row["started_at"]
+        self.state.scrobbled = bool(row["scrobbled"])
+        self.state.play_id = row["id"]
+        log.info("Resumed tracking from before restart: %s", track)
 
     async def run_blocking(self, func, *args):
         loop = asyncio.get_running_loop()

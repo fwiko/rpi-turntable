@@ -82,6 +82,9 @@ class Config:
     recognition_timeout: float = field(
         default_factory=lambda: _env_float("RECOGNITION_TIMEOUT_SECONDS", 15.0)
     )
+    resume_window_seconds: float = field(
+        default_factory=lambda: _env_float("RESUME_WINDOW_SECONDS", 300.0)
+    )
 
     @property
     def icecast_metadata_url(self) -> str:
