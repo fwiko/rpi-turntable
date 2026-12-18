@@ -48,10 +48,11 @@
   <section class="card sonos" id="sonos" aria-labelledby="sonos-h" hidden>
     <div class="sonos-copy">
       <div class="card-heading">
-        <h2 id="sonos-h">Sonos output</h2>
+        <h2 id="sonos-h">Speaker output</h2>
+        <span class="provider-tag" title="Provided by Sonos">Sonos</span>
         <span class="state-pill" id="sonos-state" data-state="checking" role="status" aria-live="polite" aria-atomic="true">Checking…</span>
       </div>
-      <p>Play the turntable directly on a Sonos room. Grouped rooms play together.</p>
+      <p>Play the turntable on a speaker room. Rooms grouped in the Sonos app play together.</p>
     </div>
     <div class="sonos-controls">
       <div class="control-row">
@@ -62,8 +63,8 @@
         <output id="sonos-volume-value" for="sonos-volume">–</output>
       </div>
       <div class="control-actions">
-        <button id="sonos-play" type="button" disabled>▶ Play on Sonos</button>
-        <button id="sonos-stop" type="button" disabled>■ Stop Sonos</button>
+        <button id="sonos-play" type="button" disabled>▶ Play</button>
+        <button id="sonos-stop" type="button" disabled>■ Stop</button>
       </div>
     </div>
     <p class="sonos-feedback" id="sonos-feedback" role="status" aria-live="polite"></p>
@@ -72,7 +73,7 @@
   <section class="card gain-card" id="input-gain-card" aria-labelledby="gain-h" hidden>
     <div class="gain-copy">
       <h2 id="gain-h">Turntable input gain</h2>
-      <p>Software preamplifier before streaming. Affects the browser and Sonos; boost quietly, since too much can distort.</p>
+      <p>Software preamplifier before streaming. Affects the browser and speakers; boost quietly, since too much can distort.</p>
     </div>
     <div class="gain-controls">
       <label for="gain-slider">Gain</label>

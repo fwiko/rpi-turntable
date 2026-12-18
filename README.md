@@ -6,7 +6,7 @@ This repository contains the following:
 - Stream input: [stream/stream.liq](stream/stream.liq) used by the Liquidsoap container.
 - Segmenter: [segmenter/Dockerfile](segmenter/Dockerfile) that uses ffmpeg to segment the Icecast stream into snippets and writes them to the shared `/audio` volume.
 - Recogniser service: Dockerised Python service in [recogniser/](recogniser) that monitors `/audio`, recognises tracks, updates Icecast and scrobbles to Last.fm.
-- Optional Sonos output: an opt-in **Sonos output** card on the dashboard uses [Python SoCo](https://github.com/SoCo/SoCo) to discover rooms and send the selected coordinator `SetAVTransportURI` followed by `Play`.
+- Optional speaker output: an opt-in **Speaker output** card on the dashboard uses the **Sonos** provider via [Python SoCo](https://github.com/SoCo/SoCo) to discover rooms and send the selected coordinator `SetAVTransportURI` followed by `Play`.
 - Orchestration: [docker-compose.yml](docker-compose.yml)
 
 Quick start
@@ -24,7 +24,7 @@ The recogniser serves a web dashboard on port **8081**:
 
 - **Now playing:** cover art, album, elapsed time, progress towards the Last.fm scrobble point, and a live input-level meter showing the silence threshold.
 - **Listen live:** plays audio in the browser through the dashboard’s `live.mp3` route. When sharing the dashboard through Tailscale, forwarding the dashboard port (8081) also carries the audio.
-- **Sonos output (optional):** when Sonos control is enabled and speakers are detected, a room selector, **room volume slider**, and **Play on Sonos** / **Stop Sonos** buttons appear. See [Sonos direct output](#sonos-direct-output-optional).
+- **Speaker output (optional):** when Sonos control is enabled and speakers are detected, a room selector, **room volume slider**, and **Play** / **Stop** buttons appear in a card tagged with the **Sonos** provider. The UI name is provider-neutral, but Sonos is currently the only implemented provider. See [Sonos direct output](#sonos-direct-output-optional).
 - **Turntable input gain:** a software preamplifier slider boosts or attenuates the turntable signal before it is encoded into the stream. It affects both the browser and Sonos. See [Turntable input amplification](#turntable-input-amplification).
 - **Stats:** tracks, listening time and scrobbles over the last 24h, a tracks-per-hour chart and top artists for the last 7 days.
 - **Recently played:** the play history, kept in SQLite on the `data` volume so it survives restarts.
@@ -55,7 +55,7 @@ How it works:
 
 - On load the backend uses `soco.discover()` over SSDP to detect Sonos players on the LAN; the dashboard asks it to rediscover every 30 seconds. Only group coordinators are returned as rooms. Each room carries its current `volume`, transport `state` (for example `PLAYING`, `STOPPED` or `TRANSITIONING`) and a boolean `playing_turntable`. If the feature is disabled or no rooms are detected, the card stays hidden.
 - The dashboard **tracks the actual Sonos state**, rather than remembering only which button was last clicked. It polls `/api/sonos` every 2 seconds, reading each room's transport state and current media URI through SoCo. A room is marked `playing_turntable` only when its URI matches `SONOS_STREAM_URL` and its state is `PLAYING` or `TRANSITIONING`; unrelated radio or music does not count. The status pill, room option label, auto-selected room and enabled state of **Stop Sonos** all follow this live data. Refresh the page or start playback from the Sonos app/another client and the dashboard still follows where the turntable is actually playing. The room volume slider also follows external Sonos volume changes.
-- Choose a room and press **Play on Sonos**. The browser sends `POST /api/sonos/play` with `{"room":"Living Room"}`. The recogniser finds that discovered room and calls SoCo's `play_uri(..., title="Turntable", start=True)`, which sends `AVTransport.SetAVTransportURI` with the configured `x-rincon-mp3radio://` URI followed by `AVTransport.Play`.
+- Choose a room and press **Play**. The browser sends `POST /api/sonos/play` with `{"room":"Living Room"}`. The recogniser finds that discovered room and calls SoCo's `play_uri(..., title="Turntable", start=True)`, which sends `AVTransport.SetAVTransportURI` with the configured `x-rincon-mp3radio://` URI followed by `AVTransport.Play`.
 - Sonos then fetches the MP3 stream from Icecast directly. The audio does not flow through the browser or through the recogniser process.
 - **Stop Sonos** sends `POST /api/sonos/stop` with `{"all":true}`. The backend finds every room currently reporting turntable playback and calls SoCo's `stop()` on each, returning the stopped room names in `stopped`. Nothing else playing on Sonos is touched.
 - The **Volume** slider is independent of the turntable preamplifier. Releasing it sends `POST /api/sonos/volume` with `{"room":"Living Room","volume":35}`. The backend calls SoCo to set that coordinator's own speaker volume; it does not alter the Icecast stream or the browser player. In a grouped set each member keeps its own volume, just as in the Sonos app.
@@ -119,7 +119,7 @@ System overview
    - Main service loop: [`recognition_service.RecognitionService`](recogniser/recognition_service/recognition_service.py)
    - Optional Sonos discovery and playback via [`sonos.SonosController`](recogniser/recognition_service/sonos.py) and the API routes in [`web.py`](recogniser/recognition_service/web.py)
    - Live Liquidsoap preamplifier control via [`gain.InputGainController`](recogniser/recognition_service/gain.py)
-4. Optional: pressing **Play on Sonos** on the dashboard asks the selected Sonos coordinator to pull the Icecast MP3 stream directly as a live radio source.
+4. Optional: pressing **Play** in the Sonos-tagged speaker output card asks the selected Sonos coordinator to pull the Icecast MP3 stream directly as a live radio source.
 
 ### Example Output (Recogniser)
 ```
