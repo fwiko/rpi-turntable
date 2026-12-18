@@ -235,8 +235,14 @@ def create_app(
     return app
 
 
-async def start_web(config: Config, service, history: History, events: EventHub) -> web.AppRunner:
-    app = create_app(config, service, history, events)
+async def start_web(
+    config: Config,
+    service,
+    history: History,
+    events: EventHub,
+    gain: InputGainController | None = None,
+) -> web.AppRunner:
+    app = create_app(config, service, history, events, gain=gain)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     site = web.TCPSite(runner, config.web_host, config.web_port)

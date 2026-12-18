@@ -6,7 +6,18 @@ import wave
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from recognition_service import Config, EventHub, History, RecognitionService
+from recognition_service import Config, EventHub, GainError, History, RecognitionService
+
+
+class FixedGain:
+    def __init__(self, linear=1.0, error=None):
+        self.linear = linear
+        self.error = error
+
+    async def status(self):
+        if self.error:
+            raise self.error
+        return {"linear": self.linear, "gain_db": 0.0}
 
 
 class SignalHealthTests(unittest.IsolatedAsyncioTestCase):
@@ -76,6 +87,34 @@ class SignalHealthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.wait_for(queue.get(), timeout=1), "status")
         release.set()
         await asyncio.wait_for(task, timeout=1)
+
+    async def test_silence_threshold_compensates_for_software_gain(self):
+        self.service.gain = FixedGain(2.0)
+        # Raw RMS 600 is above the base 500 threshold, but represents only 300
+        # before the 2x software preamp and is therefore quiet surface noise.
+        quiet_record = self.wav("quiet-record.wav", [600] * 32)
+        await self.service.process_audio_file(quiet_record)
+        snapshot = self.service.snapshot()
+        self.assertEqual(snapshot["status"], "silent")
+        self.assertEqual(snapshot["rms"], 600)
+        self.assertEqual(snapshot["input_gain_linear"], 2.0)
+        self.assertEqual(snapshot["silence_threshold"], 1000.0)
+
+        music = self.wav("music.wav", [1200] * 32)
+        await self.service.process_audio_file(music)
+        snapshot = self.service.snapshot()
+        self.assertEqual(snapshot["status"], "listening")
+        self.assertEqual(snapshot["input_gain_linear"], 2.0)
+        self.assertGreater(snapshot["rms"], snapshot["silence_threshold"])
+
+    async def test_unavailable_gain_reader_falls_back_to_unity(self):
+        self.service.gain = FixedGain(error=GainError("control socket unavailable"))
+        audio = self.wav("audio.wav", [600] * 32)
+        await self.service.process_audio_file(audio)
+        snapshot = self.service.snapshot()
+        self.assertEqual(snapshot["input_gain_linear"], 1.0)
+        self.assertEqual(snapshot["silence_threshold"], 500.0)
+        self.assertEqual(snapshot["status"], "listening")
 
 
 if __name__ == "__main__":

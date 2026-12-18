@@ -20,6 +20,7 @@ class State:
     status: str = "starting"  # starting | silent | listening | playing
     last_rms: Optional[int] = None
     last_peak: Optional[int] = None
+    input_gain_linear: float = 1.0
     last_check_at: Optional[float] = None
     last_match_at: Optional[float] = None
 

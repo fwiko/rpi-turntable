@@ -6,6 +6,7 @@ from typing import Optional
 from .audio_processor import AudioProcessor
 from .config import Config
 from .events import EventHub
+from .gain import GainError, InputGainController
 from .history import History
 from .icecast import Icecast
 from .lastfm import LastFm
@@ -17,10 +18,17 @@ log = logging.getLogger(__name__)
 
 
 class RecognitionService:
-    def __init__(self, config: Config, history: History, events: EventHub):
+    def __init__(
+        self,
+        config: Config,
+        history: History,
+        events: EventHub,
+        gain: Optional[InputGainController] = None,
+    ):
         self.config = config
         self.history = history
         self.events = events
+        self.gain = gain
         self.audio_processor = AudioProcessor(config)
         self.recogniser = MusicRecogniser(timeout=config.recognition_timeout)
         self.icecast = Icecast(config)
@@ -75,7 +83,12 @@ class RecognitionService:
             # PCM16 full scale is 32768; peaks at/above 32000 are within
             # roughly 0.2 dB of the ceiling and indicate clipping risk.
             "clipping": s.last_peak is not None and s.last_peak >= 32000,
-            "silence_threshold": self.config.silence_rms_threshold,
+            "input_gain_linear": round(s.input_gain_linear, 6),
+            # Observed RMS is after the software preamp, so show the effective
+            # threshold in those same units on the dashboard meter.
+            "silence_threshold": round(
+                self.config.silence_rms_threshold * s.input_gain_linear, 1
+            ),
             "last_check_at": s.last_check_at,
             "last_match_at": s.last_match_at,
             "server_time": time.time(),
@@ -157,6 +170,17 @@ class RecognitionService:
     # ---- main loop --------------------------------------------------------
 
     async def process_audio_file(self, file_path: str) -> bool:
+        if self.gain is not None:
+            try:
+                gain_state = await self.gain.status()
+                linear = float(gain_state["linear"])
+                if linear > 0:
+                    self.state.input_gain_linear = linear
+            except (GainError, KeyError, TypeError, ValueError) as exc:
+                # Keep the last known multiplier. Gain control being unavailable
+                # must not stop recognition or silence handling.
+                log.debug("Could not read input gain for silence analysis: %s", exc)
+
         levels = await self.run_blocking(self.audio_processor.levels, file_path)
         self.state.last_check_at = time.time()
 
@@ -171,7 +195,10 @@ class RecognitionService:
         self.state.last_rms = rms
         self.state.last_peak = peak
 
-        if self.audio_processor.is_silent(rms):
+        # SILENCE_RMS_THRESHOLD is calibrated before software gain. Normalise
+        # by the current multiplier so boosting quiet records does not make
+        # amplified surface noise look like programme material forever.
+        if self.audio_processor.is_silent(rms, self.state.input_gain_linear):
             self.state.reset_detection()
             await self.handle_silence()
             return False

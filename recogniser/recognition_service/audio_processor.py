@@ -38,8 +38,9 @@ class AudioProcessor:
         levels = self.levels(path)
         return levels[0] if levels else None
 
-    def is_silent(self, rms: int) -> bool:
-        return rms < self.config.silence_rms_threshold
+    def is_silent(self, rms: int, gain_linear: float = 1.0) -> bool:
+        """Compare level with a threshold expressed before software gain."""
+        return rms < self.config.silence_rms_threshold * max(gain_linear, 0.0)
 
     def get_audio_files(self) -> List[str]:
         """Snippets ordered oldest -> newest.
