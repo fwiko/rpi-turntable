@@ -1,4 +1,6 @@
+import asyncio
 import logging
+import os
 from typing import Optional
 
 from shazamio import Shazam
@@ -17,12 +19,21 @@ def _album_from_sections(track_data: dict) -> Optional[str]:
 
 
 class MusicRecogniser:
-    def __init__(self):
-        self.shazam = Shazam()
+    def __init__(self, timeout: Optional[float] = None, shazam=None):
+        self.shazam = shazam or Shazam()
+        if timeout is None:
+            try:
+                timeout = float(os.getenv("RECOGNITION_TIMEOUT_SECONDS", "15"))
+            except ValueError:
+                timeout = 15.0
+        self.timeout = max(1.0, min(float(timeout), 120.0))
 
     async def recognise(self, file_path: str) -> Optional[Track]:
         try:
-            result = await self.shazam.recognize(file_path)
+            result = await asyncio.wait_for(self.shazam.recognize(file_path), timeout=self.timeout)
+        except asyncio.TimeoutError:
+            log.warning("Recognition timed out after %.1f seconds; skipping this snippet", self.timeout)
+            return None
         except Exception as e:
             log.warning("Recognition error: %s", e)
             return None

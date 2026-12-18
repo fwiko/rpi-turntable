@@ -21,6 +21,13 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, default))
+    except ValueError:
+        return default
+
+
 @dataclass
 class Config:
     icecast_url: str = field(
@@ -72,6 +79,9 @@ class Config:
     min_play_seconds: int = 30
     max_scrobble_seconds: int = 240
     debounce_required: int = field(default_factory=lambda: _env_int("DEBOUNCE_REQUIRED", 2))
+    recognition_timeout: float = field(
+        default_factory=lambda: _env_float("RECOGNITION_TIMEOUT_SECONDS", 15.0)
+    )
 
     @property
     def icecast_metadata_url(self) -> str:

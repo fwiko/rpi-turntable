@@ -22,7 +22,7 @@ class RecognitionService:
         self.history = history
         self.events = events
         self.audio_processor = AudioProcessor(config)
-        self.recogniser = MusicRecogniser()
+        self.recogniser = MusicRecogniser(timeout=config.recognition_timeout)
         self.icecast = Icecast(config)
         self.lastfm = LastFm(config) if config.lastfm_enabled else None
         self.state = State()

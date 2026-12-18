@@ -154,6 +154,7 @@ Configuration values live in [`config.Config`](recogniser/recognition_service/co
 | `SONOS_DISCOVERY_TIMEOUT` | `3` | Seconds allowed for SoCo SSDP discovery (clamped to 1–30 in the controller). |
 | `SILENCE_RMS_THRESHOLD` | `500` | RMS below which a snippet counts as silence. The dashboard's level meter helps you tune it. |
 | `DEBOUNCE_REQUIRED` | `2` | Number of matching recognitions in a row needed before a track is accepted. |
+| `RECOGNITION_TIMEOUT_SECONDS` | `15` | Maximum time one Shazam lookup may take (clamped to 1–120 seconds). A hung lookup is cancelled so meter updates, silence detection and later snippets keep running. |
 | `TZ` | `Europe/London` | Timezone for logs. |
 
 Other tunables (`min_file_size`, `min_file_age`, `max_snippets`, scrobble thresholds) are defined in `Config`.
