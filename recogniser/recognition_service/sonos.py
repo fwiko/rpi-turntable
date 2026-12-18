@@ -1,0 +1,158 @@
+import logging
+import threading
+import time
+from typing import Dict
+
+log = logging.getLogger(__name__)
+
+
+class SonosError(RuntimeError):
+    """A Sonos operation could not be completed."""
+
+
+class SonosDisabledError(SonosError):
+    """Sonos output was not enabled in the configuration."""
+
+
+class SonosRoomNotFound(SonosError):
+    """The requested room is not a visible Sonos group coordinator."""
+
+
+class SonosController:
+    """Discover Sonos rooms and ask one to play the turntable stream.
+
+    SoCo performs blocking SSDP discovery and UPnP calls. The web layer runs
+    these methods in a worker thread so the recognition loop and dashboard
+    remain responsive.
+    """
+
+    CACHE_SECONDS = 15.0
+
+    def __init__(self, config):
+        self.config = config
+        self._lock = threading.Lock()
+        self._devices: Dict[str, object] = {}
+        self._discovered = False
+        self._cache_at = 0.0
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.config.sonos_enabled)
+
+    def _discover_devices(self) -> Dict[str, object]:
+        try:
+            from soco import discover
+        except ImportError as exc:
+            raise SonosError("SoCo is not installed in this container") from exc
+
+        timeout = max(1, min(int(self.config.sonos_discovery_timeout), 30))
+        try:
+            found = discover(timeout=timeout) or []
+        except Exception as exc:
+            log.warning("Sonos discovery failed: %s", exc)
+            raise SonosError("Could not scan the local network for Sonos speakers") from exc
+
+        devices: Dict[str, object] = {}
+        for device in found:
+            try:
+                name = str(device.player_name).strip()
+                if not name:
+                    continue
+                # Only coordinators can accept transport commands. For a
+                # grouped set, that is the room Sonos is currently playing;
+                # members of its group follow automatically.
+                if not getattr(device, "is_coordinator", True):
+                    continue
+            except Exception as exc:
+                log.debug("Ignoring Sonos device that could not be inspected: %s", exc)
+                continue
+            devices[name] = device
+
+        return dict(sorted(devices.items(), key=lambda item: item[0].casefold()))
+
+    def _get_devices(self, refresh: bool = False) -> Dict[str, object]:
+        with self._lock:
+            stale = (time.monotonic() - self._cache_at) >= self.CACHE_SECONDS
+            if refresh or not self._discovered or stale:
+                self._devices = self._discover_devices()
+                self._discovered = True
+                self._cache_at = time.monotonic()
+                log.info(
+                    "Sonos rooms detected: %s",
+                    ", ".join(self._devices) if self._devices else "none",
+                )
+            return dict(self._devices)
+
+    def status(self, refresh: bool = False) -> dict:
+        result = {
+            "enabled": self.enabled,
+            "available": False,
+            "rooms": [],
+            "stream_url": self.config.sonos_stream_url,
+            "error": None,
+        }
+        if not self.enabled:
+            return result
+        if not self.config.sonos_stream_url:
+            result["error"] = "SONOS_STREAM_URL is not configured"
+            return result
+        try:
+            devices = self._get_devices(refresh=refresh)
+        except SonosError as exc:
+            result["error"] = str(exc)
+            return result
+        result["rooms"] = [{"name": name} for name in devices]
+        result["available"] = bool(devices)
+        return result
+
+    def _resolve(self, room: str):
+        name = room.strip() if isinstance(room, str) else ""
+        if not name:
+            raise SonosRoomNotFound("Choose a Sonos room")
+
+        devices = self._get_devices()
+        device = devices.get(name)
+        if device is None:
+            # The cache may predate a rename or a newly added player.
+            devices = self._get_devices(refresh=True)
+            device = devices.get(name)
+        if device is None:
+            raise SonosRoomNotFound(f"Sonos room '{name}' was not found")
+        return name, device
+
+    def play(self, room: str) -> dict:
+        if not self.enabled:
+            raise SonosDisabledError("Sonos control is disabled")
+        if not self.config.sonos_stream_url:
+            raise SonosError("SONOS_STREAM_URL is not configured")
+
+        name, device = self._resolve(room)
+        try:
+            # SoCo sends AVTransport.SetAVTransportURI with the supplied URI,
+            # then AVTransport.Play. Sonos fetches the MP3 stream directly
+            # from Icecast; no audio passes through this container.
+            device.play_uri(self.config.sonos_stream_url, title="Turntable", start=True)
+        except Exception as exc:
+            log.warning("Sonos refused to play on %s: %s", name, exc)
+            with self._lock:
+                self._cache_at = 0.0
+            raise SonosError(f"Sonos could not play on {name}: {exc}") from exc
+
+        log.info("Asked Sonos room '%s' to play %s", name, self.config.sonos_stream_url)
+        return {"ok": True, "room": name, "playing": True}
+
+    def stop(self, room: str) -> dict:
+        if not self.enabled:
+            raise SonosDisabledError("Sonos control is disabled")
+
+        name, device = self._resolve(room)
+        try:
+            device.stop()
+        except Exception as exc:
+            log.warning("Sonos refused to stop %s: %s", name, exc)
+            with self._lock:
+                self._cache_at = 0.0
+            raise SonosError(f"Sonos could not stop {name}: {exc}") from exc
+
+        log.info("Asked Sonos room '%s' to stop", name)
+        return {"ok": True, "room": name, "playing": False}

@@ -14,6 +14,13 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_bool(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass
 class Config:
     icecast_url: str = field(
@@ -38,6 +45,16 @@ class Config:
     # An empty override uses the dashboard's own live.mp3 route.
     public_stream_url: str = field(default_factory=lambda: _env("PUBLIC_STREAM_URL"))
     db_path: str = field(default_factory=lambda: _env("DB_PATH", "/data/history.db"))
+
+    # Optional Sonos output. Disabled by default so existing installations do
+    # not perform SSDP discovery or expose speaker controls.
+    sonos_enabled: bool = field(default_factory=lambda: _env_bool("SONOS_ENABLED"))
+    sonos_stream_url: str = field(
+        default_factory=lambda: _env("SONOS_STREAM_URL").strip()
+    )
+    sonos_discovery_timeout: int = field(
+        default_factory=lambda: _env_int("SONOS_DISCOVERY_TIMEOUT", 3)
+    )
 
     min_file_size: int = 200_000
     max_snippets: int = 5

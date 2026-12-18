@@ -137,6 +137,81 @@
     if (player.paused && !player.ended && !player.error && player.hasAttribute("src")) stopPlayer();
   };
 
+  // ---- optional Sonos output --------------------------------------------
+  const sonos = $("sonos"), sonosRoom = $("sonos-room");
+  const sonosPlay = $("sonos-play"), sonosStop = $("sonos-stop"), sonosFeedback = $("sonos-feedback");
+  let sonosRooms = [], sonosActiveRoom = null, sonosBusy = false;
+
+  function setSonosFeedback(message, failed = false) {
+    sonosFeedback.textContent = message || "";
+    sonosFeedback.classList.toggle("error", failed);
+  }
+
+  function renderSonosControls() {
+    const ready = sonosRooms.length > 0 && !sonosBusy;
+    sonosRoom.disabled = !ready;
+    sonosPlay.disabled = !ready;
+    sonosStop.disabled = !ready;
+  }
+
+  async function loadSonos(refresh = false) {
+    if (sonosBusy) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch(`api/sonos${refresh ? "?refresh=1" : ""}`, { signal: controller.signal });
+      if (!response.ok) throw new Error("Sonos discovery failed");
+      const data = await response.json();
+      sonosRooms = data.enabled && Array.isArray(data.rooms) ? data.rooms : [];
+      // The card is optional: don't take up space when disabled or no rooms exist.
+      sonos.hidden = sonosRooms.length === 0;
+      if (sonos.hidden) return;
+
+      const previous = sonosRoom.value;
+      sonosRoom.replaceChildren(...sonosRooms.map((room) => el("option", { value: room.name, textContent: room.name })));
+      const names = sonosRooms.map((room) => room.name);
+      if (names.includes(previous)) sonosRoom.value = previous;
+      else if (sonosActiveRoom && names.includes(sonosActiveRoom)) sonosRoom.value = sonosActiveRoom;
+      if (data.error) setSonosFeedback(data.error, true);
+    } catch (error) {
+      // An optional feature must not interfere with the rest of the dashboard.
+      if (error.name !== "AbortError") {
+        sonos.hidden = true;
+        sonosRooms = [];
+      }
+    } finally {
+      clearTimeout(timer);
+      renderSonosControls();
+    }
+  }
+
+  async function sonosCommand(action, room) {
+    if (!room || sonosBusy) return;
+    sonosBusy = true;
+    renderSonosControls();
+    setSonosFeedback(action === "play" ? `Starting on ${room}…` : `Stopping ${room}…`);
+    try {
+      const response = await fetch(`api/sonos/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ room }),
+      });
+      let data = {};
+      try { data = await response.json(); } catch { /* handled below */ }
+      if (!response.ok || data.ok === false) throw new Error(data.error || `Sonos request failed (${response.status})`);
+      sonosActiveRoom = action === "play" ? data.room : null;
+      setSonosFeedback(action === "play" ? `Playing the turntable on ${data.room}.` : `Stopped Sonos playback in ${data.room}.`);
+    } catch (error) {
+      setSonosFeedback(error.message || "Could not reach Sonos.", true);
+    } finally {
+      sonosBusy = false;
+      renderSonosControls();
+    }
+  }
+
+  sonosPlay.onclick = () => sonosCommand("play", sonosRoom.value);
+  sonosStop.onclick = () => sonosCommand("stop", sonosActiveRoom || sonosRoom.value);
+
   // ---- now playing ------------------------------------------------------
   let snap = null, clockSkew = 0;
 
@@ -339,6 +414,8 @@
 
   renderStatus("starting");
   connect();
+  loadSonos();
+  setInterval(() => { loadSonos(true); }, 30_000);
   setInterval(loadStats, 60_000);
   let resizeTimer;
   addEventListener("resize", () => {

@@ -45,6 +45,20 @@
     </div>
   </section>
 
+  <section class="card sonos" id="sonos" aria-labelledby="sonos-h" hidden>
+    <div class="sonos-copy">
+      <h2 id="sonos-h">Sonos output</h2>
+      <p>Play the turntable directly on a Sonos room. Grouped rooms play together.</p>
+    </div>
+    <div class="sonos-controls">
+      <label for="sonos-room">Room</label>
+      <select id="sonos-room" aria-label="Sonos room" disabled></select>
+      <button id="sonos-play" type="button" disabled>▶ Play on Sonos</button>
+      <button id="sonos-stop" type="button" disabled>■ Stop Sonos</button>
+    </div>
+    <p class="sonos-feedback" id="sonos-feedback" role="status" aria-live="polite"></p>
+  </section>
+
   <dl class="card totals" aria-label="Listening statistics">
     <div><dt>Tracks <small>Last 24 hours</small></dt><dd class="num" id="s-plays">–</dd></div>
     <div><dt>Listening time <small>Last 24 hours</small></dt><dd class="num" id="s-time">–</dd></div>

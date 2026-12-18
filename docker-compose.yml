@@ -35,9 +35,12 @@ services:
     volumes:
       - audio:/audio
       - data:/data
-    ports:
-      - "8081:8081"
+    # Host networking lets SoCo send SSDP/mDNS discovery from this container
+    # to Sonos on the LAN. Docker's bridge network received no SSDP replies.
+    # The dashboard therefore binds directly to port 8081 on the host.
+    network_mode: host
     environment:
+      ICECAST_URL: ${ICECAST_URL:-http://127.0.0.1:8000}
       LASTFM_API_KEY: ${LASTFM_API_KEY:-}
       LASTFM_API_SECRET: ${LASTFM_API_SECRET:-}
       LASTFM_SESSION_KEY: ${LASTFM_SESSION_KEY:-}
@@ -46,6 +49,10 @@ services:
       SILENCE_RMS_THRESHOLD: ${SILENCE_RMS_THRESHOLD:-500}
       DEBOUNCE_REQUIRED: ${DEBOUNCE_REQUIRED:-2}
       TZ: ${TZ:-Europe/London}
+      # Optional "Play on Sonos" output. Disabled unless explicitly enabled.
+      SONOS_ENABLED: ${SONOS_ENABLED:-false}
+      SONOS_STREAM_URL: ${SONOS_STREAM_URL:-}
+      SONOS_DISCOVERY_TIMEOUT: ${SONOS_DISCOVERY_TIMEOUT:-3}
     restart: unless-stopped
 
   # Debug helper: browse/download the raw snippets on :8080.

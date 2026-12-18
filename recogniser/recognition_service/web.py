@@ -8,13 +8,43 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from .config import Config
 from .events import EventHub
 from .history import History
+from .sonos import SonosController, SonosDisabledError, SonosError, SonosRoomNotFound
 
 log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
 
 
-def create_app(config: Config, service, history: History, events: EventHub) -> web.Application:
+def create_app(
+    config: Config,
+    service,
+    history: History,
+    events: EventHub,
+    sonos: SonosController | None = None,
+) -> web.Application:
+    sonos = sonos or SonosController(config)
+
+    async def requested_room(request) -> str:
+        try:
+            payload = await request.json()
+        except Exception as exc:
+            raise ValueError("Request body must be JSON") from exc
+        if not isinstance(payload, dict):
+            raise ValueError("Request body must be a JSON object")
+        room = payload.get("room")
+        if not isinstance(room, str) or not room.strip() or len(room) > 128:
+            raise ValueError("Choose a Sonos room")
+        return room.strip()
+
+    def sonos_error(exc: Exception) -> web.Response:
+        if isinstance(exc, SonosRoomNotFound):
+            status = 404
+        elif isinstance(exc, SonosDisabledError):
+            status = 409
+        else:
+            status = 502
+        return web.json_response({"ok": False, "error": str(exc)}, status=status)
+
     async def index(_request):
         return web.FileResponse(STATIC_DIR / "index.html")
 
@@ -62,6 +92,30 @@ def create_app(config: Config, service, history: History, events: EventHub) -> w
                 response.force_close()
         return response
 
+    async def sonos_status(request):
+        refresh = request.query.get("refresh", "").lower() in {"1", "true", "yes"}
+        return web.json_response(await asyncio.to_thread(sonos.status, refresh))
+
+    async def sonos_play(request):
+        try:
+            room = await requested_room(request)
+            result = await asyncio.to_thread(sonos.play, room)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except SonosError as exc:
+            return sonos_error(exc)
+        return web.json_response(result)
+
+    async def sonos_stop(request):
+        try:
+            room = await requested_room(request)
+            result = await asyncio.to_thread(sonos.stop, room)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except SonosError as exc:
+            return sonos_error(exc)
+        return web.json_response(result)
+
     async def sse(request):
         resp = web.StreamResponse(
             headers={
@@ -98,6 +152,9 @@ def create_app(config: Config, service, history: History, events: EventHub) -> w
     app.router.add_get("/api/history", recent)
     app.router.add_get("/api/stats", stats)
     app.router.add_get("/api/config", client_config)
+    app.router.add_get("/api/sonos", sonos_status)
+    app.router.add_post("/api/sonos/play", sonos_play)
+    app.router.add_post("/api/sonos/stop", sonos_stop)
     app.router.add_get("/api/events", sse)
     app.router.add_get("/healthz", health)
     app.router.add_static("/static", STATIC_DIR)

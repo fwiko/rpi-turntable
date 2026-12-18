@@ -1,11 +1,12 @@
 # Turntable Track Recognition — README
 
-A system that streams audio from a turntable to an Icecast server, segments the stream into short snippets, recognises music from those snippets, updates Icecast metadata with the current track, and optionally scrobbles tracks to Last.fm.
+A system that streams audio from a turntable to an Icecast server, segments the stream into short snippets, recognises music from those snippets, updates Icecast metadata with the current track, and optionally scrobbles tracks to Last.fm. It can also play the live stream directly on a Sonos room from the dashboard.
 
 This repository contains the following:
 - Stream input: [stream/stream.liq](stream/stream.liq) used by the Liquidsoap container.
 - Segmenter: [segmenter/Dockerfile](segmenter/Dockerfile) that uses ffmpeg to segment the Icecast stream into snippets and writes them to the shared `/audio` volume.
 - Recogniser service: Dockerised Python service in [recogniser/](recogniser) that monitors `/audio`, recognises tracks, updates Icecast and scrobbles to Last.fm.
+- Optional Sonos output: an opt-in **Sonos output** card on the dashboard uses [Python SoCo](https://github.com/SoCo/SoCo) to discover rooms and send the selected coordinator `SetAVTransportURI` followed by `Play`.
 - Orchestration: [docker-compose.yml](docker-compose.yml)
 
 Quick start
@@ -13,6 +14,7 @@ Quick start
 1. Copy [.env.example](.env.example) -> `.env` and fill in your Last.fm credentials (if you want to use scrobbling).
     * The [get_lastfm_session_token.py](recogniser/recognition_service/helpers/get_lastfm_session_token.py) script can be used to generate a Last.fm session key.
     * Change the Icecast passwords if the Pi is reachable beyond your LAN.
+    * Optionally set `SONOS_ENABLED=true` and `SONOS_STREAM_URL` for direct Sonos control; see [Sonos direct output](#sonos-direct-output-optional).
 2. Build and run the system: `docker compose up --build -d` (see [docker-compose.yml](docker-compose.yml).)
 3. Open the dashboard at `http://<pi-address>:8081`.
 
@@ -21,13 +23,56 @@ Dashboard
 The recogniser serves a web dashboard on port **8081**:
 
 - **Now playing:** cover art, album, elapsed time, progress towards the Last.fm scrobble point, and a live input-level meter showing the silence threshold.
-- **Listen live:** plays audio through the dashboard’s `live.mp3` route. When sharing the dashboard through Tailscale, forwarding the dashboard port (8081) also carries the audio.
+- **Listen live:** plays audio in the browser through the dashboard’s `live.mp3` route. When sharing the dashboard through Tailscale, forwarding the dashboard port (8081) also carries the audio.
+- **Sonos output (optional):** when Sonos control is enabled and speakers are detected, a room selector and **Play on Sonos** / **Stop Sonos** buttons appear. See [Sonos direct output](#sonos-direct-output-optional).
 - **Stats:** tracks, listening time and scrobbles over the last 24h, a tracks-per-hour chart and top artists for the last 7 days.
 - **Recently played:** the play history, kept in SQLite on the `data` volume so it survives restarts.
 
-It updates live over Server-Sent Events. The JSON API is available too: `/api/status`, `/api/history?limit=N`, `/api/stats`, `/api/events` (SSE) and `/healthz`.
+It updates live over Server-Sent Events. The JSON API is available too: `/api/status`, `/api/history?limit=N`, `/api/stats`, `/api/config`, `/api/events` (SSE), `/api/sonos`, `/api/sonos/play`, `/api/sonos/stop` and `/healthz`.
 
 The raw-snippet browser on port 8080 is now opt-in: `docker compose --profile debug up -d`.
+
+Sonos direct output (optional)
+------------------------------
+
+The turntable stream is always available from Icecast on port 8000. By default nothing is pushed to Sonos and the Sonos controls are disabled. To enable the dashboard feature, set these in `.env` (`.env.example` shows the same keys):
+
+```dotenv
+SONOS_ENABLED=true
+# Must be reachable from the Sonos speakers themselves. Replace with your Pi's LAN IP.
+SONOS_STREAM_URL=x-rincon-mp3radio://http://192.168.1.164:8000/live.mp3
+SONOS_DISCOVERY_TIMEOUT=3
+```
+
+Then rebuild/recreate the recogniser so the Python dependency (`soco==0.33.0`) and environment are installed:
+
+```bash
+docker compose up -d --build music-recogniser
+```
+
+How it works:
+
+- On load and every 30 seconds the dashboard requests `/api/sonos`. The backend uses `soco.discover()` over SSDP to detect Sonos players on the LAN. Only group coordinators are returned as rooms. If the feature is disabled or no rooms are detected, the card stays hidden.
+- Choose a room and press **Play on Sonos**. The browser sends `POST /api/sonos/play` with `{"room":"Living Room"}`. The recogniser finds that discovered room and calls SoCo's `play_uri(..., title="Turntable", start=True)`, which sends `AVTransport.SetAVTransportURI` with the configured `x-rincon-mp3radio://` URI followed by `AVTransport.Play`.
+- Sonos then fetches the MP3 stream from Icecast directly. The audio does not flow through the browser or through the recogniser process.
+- **Stop Sonos** sends `POST /api/sonos/stop` with the room that was started and calls SoCo's `stop()` on it.
+- To play on several speakers, group them in the Sonos app first. Sonos exposes the group's coordinator as the room; sending Play to it plays every member. Rooms can be grouped or ungrouped while playback continues. This feature does not change Sonos groups itself.
+
+The recogniser service uses `network_mode: host` so SoCo's SSDP multicast discovery works on Linux. In the previous bridge network the container received no SSDP replies. Its Icecast connection uses the host-local address `http://127.0.0.1:8000` through `ICECAST_URL`; the dashboard still listens directly on host port 8081. This also means the dashboard and its Sonos control endpoints have **no authentication** and are reachable by anyone who can reach port 8081 on the LAN/Tailnet. Disable the feature with `SONOS_ENABLED=false` (the default) when it is not wanted.
+
+`SONOS_STREAM_URL` is intentionally separate from `PUBLIC_STREAM_URL`: the former is embedded in Sonos's UPnP command and must use a LAN address the speakers can reach, whereas the latter is only for the browser's "Listen live" button. If the Pi's LAN IP changes, update `SONOS_STREAM_URL` and recreate the recogniser.
+
+You can also control Sonos through the API directly:
+
+```bash
+curl -sS http://127.0.0.1:8081/api/sonos
+curl -sS -X POST http://127.0.0.1:8081/api/sonos/play \
+  -H 'Content-Type: application/json' -d '{"room":"Living Room"}'
+curl -sS -X POST http://127.0.0.1:8081/api/sonos/stop \
+  -H 'Content-Type: application/json' -d '{"room":"Living Room"}'
+```
+
+The Sonos controls are independent of AirConnect: the turntable goes directly from Icecast to Sonos through SoCo and does not use an AirPlay bridge.
 
 System overview
 -----------------------
@@ -38,6 +83,8 @@ System overview
    - Icecast metadata updates via [`icecast.Icecast`](recogniser/recognition_service/icecast.py)
    - Last.fm integration via [`lastfm.LastFm`](recogniser/recognition_service/lastfm.py)
    - Main service loop: [`recognition_service.RecognitionService`](recogniser/recognition_service/recognition_service.py)
+   - Optional Sonos discovery and playback via [`sonos.SonosController`](recogniser/recognition_service/sonos.py) and the API routes in [`web.py`](recogniser/recognition_service/web.py)
+4. Optional: pressing **Play on Sonos** on the dashboard asks the selected Sonos coordinator to pull the Icecast MP3 stream directly as a live radio source.
 
 ### Example Output (Recogniser)
 ```
@@ -65,6 +112,9 @@ Configuration values live in [`config.Config`](recogniser/recognition_service/co
 | `ICECAST_SOURCE_PASSWORD` / `ICECAST_ADMIN_PASSWORD` | `hackme` / `admin` | Icecast credentials, shared by all services. |
 | `ALSA_DEVICE` | `plughw:0,0` | Capture device for Liquidsoap (`arecord -l`). |
 | `PUBLIC_STREAM_URL` | blank | Leave blank to use the dashboard’s own stream, or set a browser-accessible URL to override it. |
+| `SONOS_ENABLED` | `false` | Opt in to the dashboard's Sonos room selector, Play/Stop controls and SoCo discovery. |
+| `SONOS_STREAM_URL` | blank | URI sent to the selected Sonos coordinator. When enabled, set it to `x-rincon-mp3radio://http://<pi-lan-ip>:8000/live.mp3`, as in `.env.example`. |
+| `SONOS_DISCOVERY_TIMEOUT` | `3` | Seconds allowed for SoCo SSDP discovery (clamped to 1–30 in the controller). |
 | `SILENCE_RMS_THRESHOLD` | `500` | RMS below which a snippet counts as silence. The dashboard's level meter helps you tune it. |
 | `DEBOUNCE_REQUIRED` | `2` | Number of matching recognitions in a row needed before a track is accepted. |
 | `TZ` | `Europe/London` | Timezone for logs. |

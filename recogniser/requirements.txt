@@ -3,3 +3,4 @@ audioop-lts
 requests
 pylast
 aiohttp
+soco==0.33.0
