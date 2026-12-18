@@ -440,14 +440,10 @@
     if (!snap) return;
     const t = snap.track;
     const now = Date.now() / 1000 - clockSkew;
-    const elapsed = t && snap.started_at ? now - snap.started_at : 0;
-
-    $("elapsed-row").hidden = !t;
-    if (t) {
-      const dur = t.duration_seconds;
-      setMeter("elapsed-meter", dur ? elapsed / dur : 0);
-      $("elapsed").textContent = dur ? `${fmtDur(elapsed)} / ${fmtDur(dur)}` : fmtDur(elapsed);
-    }
+    // Shazam identifies a track after playback has already started, so the
+    // time since recognition is not the track's elapsed position. Only use it
+    // for the listening-time threshold that actually drives scrobbling.
+    const recognisedFor = t && snap.started_at ? Math.max(0, now - snap.started_at) : 0;
 
     const showScrobble = !!(t && snap.lastfm_enabled && snap.scrobble_threshold);
     $("scrobble-row").hidden = !showScrobble;
@@ -457,8 +453,8 @@
         $("scrobble").innerHTML = "";
         $("scrobble").append(el("span", { className: "badge", innerHTML: CHECK }, "Scrobbled"));
       } else {
-        setMeter("scrobble-meter", elapsed / snap.scrobble_threshold);
-        $("scrobble").textContent = `in ${fmtDur(snap.scrobble_threshold - elapsed)}`;
+        setMeter("scrobble-meter", recognisedFor / snap.scrobble_threshold);
+        $("scrobble").textContent = `in ${fmtDur(Math.max(0, snap.scrobble_threshold - recognisedFor))}`;
       }
     }
   }

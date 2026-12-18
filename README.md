@@ -22,7 +22,7 @@ Dashboard
 ---------
 The recogniser serves a web dashboard on port **8081**:
 
-- **Now playing:** cover art, album, elapsed time, progress towards the Last.fm scrobble point, and a live input-level meter showing the silence threshold.
+- **Now playing:** cover art, album, progress towards the Last.fm scrobble point, and a live input-level meter showing the silence threshold. There is deliberately no track-elapsed timer: Shazam identifies a record only after playback has started and does not report the playback offset, so a timer from recognition time would be misleading.
 - **Listen live:** plays audio in the browser through the dashboard’s `live.mp3` route. When sharing the dashboard through Tailscale, forwarding the dashboard port (8081) also carries the audio.
 - **Speaker output (optional):** when Sonos control is enabled and speakers are detected, a room selector, **room volume slider**, and **Play** / **Stop** buttons appear in a card tagged with the **Sonos** provider. The UI name is provider-neutral, but Sonos is currently the only implemented provider. See [Sonos direct output](#sonos-direct-output-optional).
 - **Turntable input gain:** a software preamplifier slider boosts or attenuates the turntable signal before it is encoded into the stream. It affects both the browser and Sonos. See [Turntable input amplification](#turntable-input-amplification).
