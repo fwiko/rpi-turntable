@@ -266,7 +266,8 @@
     setSonosFeedback(pending[action] || `Updating ${room}…`);
     try {
       const payload = action === "volume" ? { room, volume } : action === "stop" ? { all: true } : { room };
-      const response = await fetch(`api/sonos/${action}`, {
+      const endpoint = action === "align" ? "align-volume" : action;
+      const response = await fetch(`api/sonos/${endpoint}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
