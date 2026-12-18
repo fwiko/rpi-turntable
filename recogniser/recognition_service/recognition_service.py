@@ -103,7 +103,9 @@ class RecognitionService:
         """Scrobble if eligible, then close the history row."""
         if not self.state.current_track:
             return
-        await self.check_scrobble()
+        # The pending scrobble will be discarded when the row closes, so make
+        # one final attempt now even if the periodic retry backoff is active.
+        await self.check_scrobble(force=True)
         if self.state.play_id is not None:
             self.history.end_play(self.state.play_id)
         self.state.reset()
@@ -150,9 +152,11 @@ class RecognitionService:
         log.info("Now playing: %s", track)
         self.publish("history")
 
-    async def check_scrobble(self):
+    async def check_scrobble(self, force: bool = False):
         s = self.state
         if not self.lastfm or not s.current_track or s.scrobbled:
+            return
+        if not force and time.time() < s.scrobble_retry_at:
             return
 
         if s.get_play_time() < self.lastfm.calculate_scrobble_threshold(s.current_track):
@@ -163,9 +167,23 @@ class RecognitionService:
         )
         if ok:
             s.scrobbled = True
+            s.scrobble_failures = 0
+            s.scrobble_retry_at = 0.0
             if s.play_id is not None:
                 self.history.mark_scrobbled(s.play_id)
             self.publish("history")
+        else:
+            # Do not hammer Last.fm every second during an outage. Back off
+            # exponentially from 30 seconds to a five-minute ceiling and retry
+            # the same pending scrobble once the service is reachable again.
+            s.scrobble_failures += 1
+            delay = min(300, 30 * (2 ** (s.scrobble_failures - 1)))
+            s.scrobble_retry_at = time.time() + delay
+            log.warning(
+                "Last.fm scrobble failed for %s; retrying in %d seconds",
+                s.current_track,
+                delay,
+            )
 
     # ---- main loop --------------------------------------------------------
 

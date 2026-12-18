@@ -11,6 +11,8 @@ class State:
     start_time: Optional[float] = None
     scrobbled: bool = False
     play_id: Optional[int] = None  # history row for current_track
+    scrobble_failures: int = 0
+    scrobble_retry_at: float = 0.0
 
     silent_count: int = 0
     last_detected: Optional[Track] = None
@@ -33,6 +35,8 @@ class State:
         self.start_time = None
         self.scrobbled = False
         self.play_id = None
+        self.scrobble_failures = 0
+        self.scrobble_retry_at = 0.0
         self.reset_detection()
 
     def get_play_time(self) -> float:
