@@ -29,7 +29,7 @@ The recogniser serves a web dashboard on port **8081**:
 - **Stats:** tracks, listening time and scrobbles over the last 24h, a tracks-per-hour chart and top artists for the last 7 days.
 - **Recently played:** the play history, kept in SQLite on the `data` volume so it survives restarts.
 
-It updates live over Server-Sent Events. The JSON API is available too: `/api/status`, `/api/history?limit=N`, `/api/stats`, `/api/config`, `/api/gain`, `/api/events` (SSE), `/api/sonos`, `/api/sonos/play`, `/api/sonos/stop`, `/api/sonos/volume` and `/healthz`.
+It updates live over Server-Sent Events. The JSON API is available too: `/api/status`, `/api/history?limit=N`, `/api/stats`, `/api/config`, `/api/gain`, `/api/events` (SSE), `/api/sonos`, `/api/sonos/play`, `/api/sonos/stop`, `/api/sonos/volume`, `/api/sonos/align-volume` and `/healthz`.
 
 The raw-snippet browser on port 8080 is now opt-in: `docker compose --profile debug up -d`.
 
@@ -59,6 +59,7 @@ How it works:
 - Sonos then fetches the MP3 stream from Icecast directly. The audio does not flow through the browser or through the recogniser process.
 - **Stop Sonos** sends `POST /api/sonos/stop` with `{"all":true}`. The backend finds every room currently reporting turntable playback and calls SoCo's `stop()` on each, returning the stopped room names in `stopped`. Nothing else playing on Sonos is touched.
 - The **Volume** slider is independent of the turntable preamplifier. Releasing it sends `POST /api/sonos/volume` with `{"room":"Living Room","volume":35}`. The backend calls SoCo to set that coordinator's own speaker volume; it does not alter the Icecast stream or the browser player. In a grouped set each member keeps its own volume, just as in the Sonos app.
+- **Align volume** appears when the turntable is playing on **at least two Sonos rooms**. Choose the room whose volume you want to use as the reference in the Room dropdown, then press **Align volume**. `POST /api/sonos/align-volume` with `{"room":"Living Room"}` makes the backend re-read live playback, copy that playing reference room's current volume to every other room playing the turntable through SoCo, and return `aligned`, `changed`, `reference` and `volume`. It ignores stopped rooms and rooms playing other Sonos sources. If the selected room is not currently playing the turntable the button is disabled; if all playing rooms already match, the request succeeds with an empty `changed` list.
 - To play on several speakers, group them in the Sonos app first. Sonos exposes the group's coordinator as the room; sending Play to it plays every member. Rooms can be grouped or ungrouped while playback continues. This feature does not change Sonos groups itself.
 
 The recogniser service uses `network_mode: host` so SoCo's SSDP multicast discovery works on Linux. In the previous bridge network the container received no SSDP replies. Its Icecast connection uses the host-local address `http://127.0.0.1:8000` through `ICECAST_URL`; the dashboard still listens directly on host port 8081. This also means the dashboard and its Sonos control endpoints have **no authentication** and are reachable by anyone who can reach port 8081 on the LAN/Tailnet. Disable the feature with `SONOS_ENABLED=false` (the default) when it is not wanted.
@@ -78,6 +79,9 @@ curl -sS -X POST http://127.0.0.1:8081/api/sonos/stop \
 #   -H 'Content-Type: application/json' -d '{"room":"Living Room"}'
 curl -sS -X POST http://127.0.0.1:8081/api/sonos/volume \
   -H 'Content-Type: application/json' -d '{"room":"Living Room","volume":35}'
+# Match other rooms playing the turntable to Living Room's current volume:
+curl -sS -X POST http://127.0.0.1:8081/api/sonos/align-volume \
+  -H 'Content-Type: application/json' -d '{"room":"Living Room"}'
 ```
 
 The Sonos controls are independent of AirConnect: the turntable goes directly from Icecast to Sonos through SoCo and does not use an AirPlay bridge.

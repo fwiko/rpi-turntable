@@ -140,6 +140,7 @@
   // ---- optional Sonos output --------------------------------------------
   const sonos = $("sonos"), sonosRoom = $("sonos-room");
   const sonosPlay = $("sonos-play"), sonosStop = $("sonos-stop"), sonosFeedback = $("sonos-feedback");
+  const sonosAlign = $("sonos-align");
   const sonosVolume = $("sonos-volume"), sonosVolumeValue = $("sonos-volume-value");
   const sonosState = $("sonos-state");
   let sonosRooms = [], sonosBusy = false, sonosPolling = false, sonosActiveKey = "";
@@ -179,9 +180,16 @@
 
   function renderSonosControls() {
     const ready = sonosRooms.length > 0 && !sonosBusy;
+    const active = activeSonosRooms();
     sonosRoom.disabled = !ready;
     sonosPlay.disabled = !ready;
-    sonosStop.disabled = !ready || activeSonosRooms().length === 0;
+    sonosStop.disabled = !ready || active.length === 0;
+    const referencePlaying = active.some((room) => room.name === sonosRoom.value);
+    sonosAlign.hidden = active.length < 2;
+    sonosAlign.disabled = !ready || active.length < 2 || !referencePlaying;
+    sonosAlign.title = referencePlaying
+      ? `Match the other playing rooms to ${sonosRoom.value}'s volume`
+      : "Select a playing room to use as the volume reference";
     const selected = sonosRooms.find((room) => room.name === sonosRoom.value);
     const hasVolume = !!selected && typeof selected.volume === "number";
     sonosVolume.disabled = !ready || !hasVolume;
@@ -253,6 +261,7 @@
       play: `Starting on ${room}…`,
       stop: "Stopping Sonos playback…",
       volume: `Setting ${room} volume to ${volume}…`,
+      align: `Aligning playing rooms to ${room}'s volume…`,
     };
     setSonosFeedback(pending[action] || `Updating ${room}…`);
     try {
@@ -265,6 +274,16 @@
       let data = {};
       try { data = await response.json(); } catch { /* handled below */ }
       if (!response.ok || data.ok === false) throw new Error(data.error || `Sonos request failed (${response.status})`);
+      if (action === "align") {
+        const target = Number(data.volume);
+        const aligned = Array.isArray(data.aligned) ? data.aligned : [];
+        for (const roomName of aligned) {
+          const alignedRoom = sonosRooms.find((item) => item.name === roomName);
+          if (alignedRoom) alignedRoom.volume = target;
+        }
+        setSonosFeedback(`Aligned ${aligned.join(" + ")} to ${data.reference}'s volume (${target}).`, false, 4000);
+        return;
+      }
       if (action === "volume") {
         const selected = sonosRooms.find((item) => item.name === data.room);
         if (selected) selected.volume = data.volume;
@@ -302,6 +321,7 @@
 
   sonosPlay.onclick = () => sonosCommand("play", sonosRoom.value);
   sonosStop.onclick = () => sonosCommand("stop", sonosRoom.value);
+  sonosAlign.onclick = () => sonosCommand("align", sonosRoom.value);
   sonosRoom.onchange = () => {
     sonosVolumeValue.textContent = "…";
     renderSonosControls();

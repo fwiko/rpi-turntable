@@ -18,6 +18,10 @@ class SonosRoomNotFound(SonosError):
     """The requested room is not a visible Sonos group coordinator."""
 
 
+class SonosStateError(SonosError):
+    """The speakers' current playback state does not allow this action."""
+
+
 class SonosController:
     """Discover Sonos rooms and ask one to play the turntable stream.
 
@@ -221,3 +225,43 @@ class SonosController:
 
         log.info("Set Sonos room '%s' volume to %d", name, volume)
         return {"ok": True, "room": name, "volume": volume}
+
+    def align_volumes(self, reference_room: str) -> dict:
+        """Match every turntable-playing room's volume to one playing reference room."""
+        if not self.enabled:
+            raise SonosDisabledError("Sonos control is disabled")
+
+        reference = reference_room.strip() if isinstance(reference_room, str) else ""
+        status = self.status()
+        if status["error"]:
+            raise SonosError(status["error"])
+        rooms = status["rooms"]
+        playing = [room for room in rooms if room["playing_turntable"] and room["volume"] is not None]
+        names = [room["name"] for room in playing]
+        if len(names) < 2:
+            raise SonosStateError("Align volume is available when the turntable is playing on at least two Sonos rooms")
+        target = next((room for room in playing if room["name"] == reference), None)
+        if target is None:
+            raise SonosStateError(f"Select a room that is playing the turntable as the volume reference: {', '.join(names)}")
+
+        volume = int(target["volume"])
+        changed = []
+        for room in playing:
+            if room["name"] == target["name"] or room["volume"] == volume:
+                continue
+            self.set_volume(room["name"], volume)
+            changed.append(room["name"])
+
+        log.info(
+            "Aligned turntable volumes on %s to %s's volume (%d)",
+            ", ".join(names),
+            target["name"],
+            volume,
+        )
+        return {
+            "ok": True,
+            "reference": target["name"],
+            "volume": volume,
+            "aligned": names,
+            "changed": changed,
+        }

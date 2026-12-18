@@ -9,6 +9,7 @@ from recognition_service.sonos import (
     SonosDisabledError,
     SonosError,
     SonosRoomNotFound,
+    SonosStateError,
 )
 
 
@@ -203,6 +204,60 @@ class SonosControllerTests(unittest.TestCase):
         self.discover.return_value = [bedroom]
         self.assertEqual(self.controller.stop_all(), {"ok": True, "stopped": [], "playing": False})
         self.assertEqual(bedroom.calls, [])
+
+    def test_align_volumes_matches_only_other_turntable_playing_rooms(self):
+        bedroom = FakeDevice("Bedroom")
+        bedroom.state, bedroom.media_uri, bedroom._volume = "PLAYING", STREAM, 30
+        living = FakeDevice("Living Room")
+        living.state, living.media_uri, living._volume = "PLAYING", STREAM, 70
+        kitchen = FakeDevice("Kitchen")
+        kitchen.state, kitchen.media_uri, kitchen._volume = "PLAYING", "x-rincon-mp3radio://http://example.test/radio.mp3", 15
+        office = FakeDevice("Office")
+        office.state, office.media_uri, office._volume = "STOPPED", STREAM, 60
+        self.discover.return_value = [office, living, kitchen, bedroom]
+
+        result = self.controller.align_volumes("Bedroom")
+        self.assertEqual(
+            result,
+            {
+                "ok": True,
+                "reference": "Bedroom",
+                "volume": 30,
+                "aligned": ["Bedroom", "Living Room"],
+                "changed": ["Living Room"],
+            },
+        )
+        self.assertEqual((bedroom.volume, living.volume, kitchen.volume, office.volume), (30, 30, 15, 60))
+
+    def test_align_volumes_reports_when_already_aligned(self):
+        bedroom = FakeDevice("Bedroom")
+        bedroom.state, bedroom.media_uri, bedroom._volume = "PLAYING", STREAM, 42
+        living = FakeDevice("Living Room")
+        living.state, living.media_uri, living._volume = "PLAYING", STREAM, 42
+        self.discover.return_value = [bedroom, living]
+        result = self.controller.align_volumes("Bedroom")
+        self.assertEqual(result["changed"], [])
+        self.assertEqual(result["volume"], 42)
+        self.assertEqual(result["aligned"], ["Bedroom", "Living Room"])
+
+    def test_align_volumes_requires_at_least_two_playing_rooms(self):
+        bedroom = FakeDevice("Bedroom")
+        bedroom.state, bedroom.media_uri = "PLAYING", STREAM
+        self.discover.return_value = [bedroom]
+        with self.assertRaisesRegex(SonosStateError, "at least two Sonos rooms"):
+            self.controller.align_volumes("Bedroom")
+
+    def test_align_volumes_requires_a_playing_reference_room(self):
+        bedroom = FakeDevice("Bedroom")
+        bedroom.state, bedroom.media_uri = "PLAYING", STREAM
+        living = FakeDevice("Living Room")
+        living.state, living.media_uri = "PLAYING", STREAM
+        kitchen = FakeDevice("Kitchen")
+        kitchen.state, kitchen.media_uri = "PLAYING", "x-rincon-mp3radio://http://example.test/radio.mp3"
+        self.discover.return_value = [bedroom, living, kitchen]
+        with self.assertRaisesRegex(SonosStateError, "Select a room that is playing the turntable"):
+            self.controller.align_volumes("Kitchen")
+        self.assertEqual((bedroom.volume, living.volume), (25, 25))
 
     def test_set_volume_validates_range_and_updates_soco_device(self):
         bedroom = FakeDevice("Bedroom")

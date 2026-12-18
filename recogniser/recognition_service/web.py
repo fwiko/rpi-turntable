@@ -9,7 +9,13 @@ from .config import Config
 from .events import EventHub
 from .gain import GainError, InputGainController
 from .history import History
-from .sonos import SonosController, SonosDisabledError, SonosError, SonosRoomNotFound
+from .sonos import (
+    SonosController,
+    SonosDisabledError,
+    SonosError,
+    SonosRoomNotFound,
+    SonosStateError,
+)
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +52,7 @@ def create_app(
     def sonos_error(exc: Exception) -> web.Response:
         if isinstance(exc, SonosRoomNotFound):
             status = 404
-        elif isinstance(exc, SonosDisabledError):
+        elif isinstance(exc, (SonosDisabledError, SonosStateError)):
             status = 409
         else:
             status = 502
@@ -151,6 +157,16 @@ def create_app(
             return sonos_error(exc)
         return web.json_response(result)
 
+    async def sonos_align_volume(request):
+        try:
+            room = await requested_room(request)
+            result = await asyncio.to_thread(sonos.align_volumes, room)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except SonosError as exc:
+            return sonos_error(exc)
+        return web.json_response(result)
+
     async def input_gain_status(_request):
         try:
             result = await gain.status()
@@ -210,6 +226,7 @@ def create_app(
     app.router.add_post("/api/sonos/play", sonos_play)
     app.router.add_post("/api/sonos/stop", sonos_stop)
     app.router.add_post("/api/sonos/volume", sonos_volume)
+    app.router.add_post("/api/sonos/align-volume", sonos_align_volume)
     app.router.add_get("/api/gain", input_gain_status)
     app.router.add_post("/api/gain", input_gain_set)
     app.router.add_get("/api/events", sse)
