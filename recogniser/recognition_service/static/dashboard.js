@@ -141,59 +141,106 @@
   const sonos = $("sonos"), sonosRoom = $("sonos-room");
   const sonosPlay = $("sonos-play"), sonosStop = $("sonos-stop"), sonosFeedback = $("sonos-feedback");
   const sonosVolume = $("sonos-volume"), sonosVolumeValue = $("sonos-volume-value");
-  let sonosRooms = [], sonosActiveRoom = null, sonosBusy = false;
+  const sonosState = $("sonos-state");
+  let sonosRooms = [], sonosBusy = false, sonosPolling = false, sonosActiveKey = "";
+  let sonosFeedbackTimer = null;
 
-  function setSonosFeedback(message, failed = false) {
+  function setSonosFeedback(message, failed = false, clearAfter = 0) {
+    clearTimeout(sonosFeedbackTimer);
     sonosFeedback.textContent = message || "";
     sonosFeedback.classList.toggle("error", failed);
+    if (clearAfter > 0 && !failed) {
+      sonosFeedbackTimer = setTimeout(() => {
+        if (sonosFeedback.textContent === message) {
+          sonosFeedback.textContent = "";
+          sonosFeedback.classList.remove("error");
+        }
+      }, clearAfter);
+    }
+  }
+
+  function activeSonosRooms() {
+    return sonosRooms.filter((room) => room.playing_turntable === true);
+  }
+
+  function renderSonosState() {
+    const active = activeSonosRooms();
+    let state = "idle", text = "Nothing playing";
+    if (!sonosRooms.length) {
+      state = "checking";
+      text = "Checking…";
+    } else if (active.length) {
+      state = "playing";
+      text = `Playing on ${active.map((room) => room.name).join(" + ")}`;
+    }
+    if (sonosState.dataset.state !== state) sonosState.dataset.state = state;
+    if (sonosState.textContent !== text) sonosState.textContent = text;
   }
 
   function renderSonosControls() {
     const ready = sonosRooms.length > 0 && !sonosBusy;
     sonosRoom.disabled = !ready;
     sonosPlay.disabled = !ready;
-    sonosStop.disabled = !ready;
+    sonosStop.disabled = !ready || activeSonosRooms().length === 0;
     const selected = sonosRooms.find((room) => room.name === sonosRoom.value);
     const hasVolume = !!selected && typeof selected.volume === "number";
     sonosVolume.disabled = !ready || !hasVolume;
     if (hasVolume) {
-      if (!sonosBusy) {
+      if (!sonosBusy && sonosVolume.dataset.editing !== "true") {
         sonosVolume.value = String(selected.volume);
         sonosVolumeValue.textContent = selected.volume;
       }
     } else {
       sonosVolumeValue.textContent = "–";
     }
+    renderSonosState();
   }
 
   async function loadSonos(refresh = false) {
-    if (sonosBusy) return;
+    if (sonosBusy || sonosPolling) return;
+    sonosPolling = true;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
     try {
       const response = await fetch(`api/sonos${refresh ? "?refresh=1" : ""}`, { signal: controller.signal });
       if (!response.ok) throw new Error("Sonos discovery failed");
       const data = await response.json();
+      const previousSelection = sonosRoom.value;
+      const previousActive = new Set(sonosActiveKey ? sonosActiveKey.split("\n") : []);
       sonosRooms = data.enabled && Array.isArray(data.rooms) ? data.rooms : [];
       // The card is optional: don't take up space when disabled or no rooms exist.
       sonos.hidden = sonosRooms.length === 0;
-      if (sonos.hidden) return;
+      if (sonos.hidden) {
+        sonosActiveKey = "";
+        return;
+      }
 
-      const previous = sonosRoom.value;
-      sonosRoom.replaceChildren(...sonosRooms.map((room) => el("option", { value: room.name, textContent: room.name })));
+      sonosRoom.replaceChildren(...sonosRooms.map((room) => el("option", {
+        value: room.name,
+        textContent: room.playing_turntable ? `${room.name} · Playing` : room.name,
+      })));
       const names = sonosRooms.map((room) => room.name);
-      if (names.includes(previous)) sonosRoom.value = previous;
-      else if (sonosActiveRoom && names.includes(sonosActiveRoom)) sonosRoom.value = sonosActiveRoom;
-      if (!sonosRoom.value && names.length) sonosRoom.value = names[0];
+      const active = activeSonosRooms();
+      const newlyActive = active.filter((room) => !previousActive.has(room.name));
+      let selected = previousSelection;
+      // On first load (or if playback starts from a phone/Sonos app), follow
+      // the room that is actually playing. Preserve a manual choice otherwise.
+      if (!selected && active.length) selected = active[0].name;
+      else if (newlyActive.length) selected = newlyActive[0].name;
+      if (!names.includes(selected)) selected = active.length ? active[0].name : names[0];
+      sonosRoom.value = selected;
+      sonosActiveKey = active.map((room) => room.name).join("\n");
       if (data.error) setSonosFeedback(data.error, true);
     } catch (error) {
       // An optional feature must not interfere with the rest of the dashboard.
       if (error.name !== "AbortError") {
         sonos.hidden = true;
         sonosRooms = [];
+        sonosActiveKey = "";
       }
     } finally {
       clearTimeout(timer);
+      sonosPolling = false;
       renderSonosControls();
     }
   }
@@ -204,12 +251,12 @@
     renderSonosControls();
     const pending = {
       play: `Starting on ${room}…`,
-      stop: `Stopping ${room}…`,
+      stop: "Stopping Sonos playback…",
       volume: `Setting ${room} volume to ${volume}…`,
     };
     setSonosFeedback(pending[action] || `Updating ${room}…`);
     try {
-      const payload = action === "volume" ? { room, volume } : { room };
+      const payload = action === "volume" ? { room, volume } : action === "stop" ? { all: true } : { room };
       const response = await fetch(`api/sonos/${action}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -223,27 +270,50 @@
         if (selected) selected.volume = data.volume;
         sonosVolume.value = String(data.volume);
         sonosVolumeValue.textContent = data.volume;
-        setSonosFeedback(`${data.room} volume set to ${data.volume}.`);
+        setSonosFeedback(`${data.room} volume set to ${data.volume}.`, false, 3000);
         return;
       }
-      sonosActiveRoom = action === "play" ? data.room : null;
-      setSonosFeedback(action === "play" ? `Playing the turntable on ${data.room}.` : `Stopped Sonos playback in ${data.room}.`);
+      if (action === "stop") {
+        const stopped = Array.isArray(data.stopped) ? data.stopped : [];
+        for (const roomName of stopped) {
+          const stoppedRoom = sonosRooms.find((item) => item.name === roomName);
+          if (stoppedRoom) {
+            stoppedRoom.state = "STOPPED";
+            stoppedRoom.playing_turntable = false;
+          }
+        }
+        setSonosFeedback(
+          stopped.length ? `Stopped the turntable on ${stopped.join(" + ")}.` : "The turntable was not playing on Sonos.",
+          false,
+          3000,
+        );
+        sonosActiveKey = activeSonosRooms().map((item) => item.name).join("\n");
+      } else {
+        setSonosFeedback(`Play sent to ${data.room}.`, false, 3000);
+      }
     } catch (error) {
       setSonosFeedback(error.message || "Could not reach Sonos.", true);
     } finally {
       sonosBusy = false;
       renderSonosControls();
+      if (action !== "volume") loadSonos(false);
     }
   }
 
   sonosPlay.onclick = () => sonosCommand("play", sonosRoom.value);
-  sonosStop.onclick = () => sonosCommand("stop", sonosActiveRoom || sonosRoom.value);
+  sonosStop.onclick = () => sonosCommand("stop", sonosRoom.value);
   sonosRoom.onchange = () => {
     sonosVolumeValue.textContent = "…";
     renderSonosControls();
   };
-  sonosVolume.oninput = () => { sonosVolumeValue.textContent = sonosVolume.value; };
-  sonosVolume.onchange = () => sonosCommand("volume", sonosRoom.value, Number(sonosVolume.value));
+  sonosVolume.oninput = () => {
+    sonosVolume.dataset.editing = "true";
+    sonosVolumeValue.textContent = sonosVolume.value;
+  };
+  sonosVolume.onchange = () => {
+    delete sonosVolume.dataset.editing;
+    sonosCommand("volume", sonosRoom.value, Number(sonosVolume.value));
+  };
 
   // ---- turntable software preamplifier ----------------------------------
   const gainCard = $("input-gain-card"), gainSlider = $("gain-slider"), gainValue = $("gain-value");
@@ -519,6 +589,7 @@
   connect();
   loadSonos();
   loadGain();
+  setInterval(() => { loadSonos(false); }, 2_000);
   setInterval(() => { loadSonos(true); }, 30_000);
   setInterval(loadStats, 60_000);
   let resizeTimer;

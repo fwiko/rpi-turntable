@@ -47,17 +47,24 @@
 
   <section class="card sonos" id="sonos" aria-labelledby="sonos-h" hidden>
     <div class="sonos-copy">
-      <h2 id="sonos-h">Sonos output</h2>
+      <div class="card-heading">
+        <h2 id="sonos-h">Sonos output</h2>
+        <span class="state-pill" id="sonos-state" data-state="checking" role="status" aria-live="polite" aria-atomic="true">Checking…</span>
+      </div>
       <p>Play the turntable directly on a Sonos room. Grouped rooms play together.</p>
     </div>
     <div class="sonos-controls">
-      <label for="sonos-room">Room</label>
-      <select id="sonos-room" aria-label="Sonos room" disabled></select>
-      <label for="sonos-volume">Volume</label>
-      <input id="sonos-volume" class="slider sonos-slider" type="range" min="0" max="100" step="1" value="0" disabled>
-      <output id="sonos-volume-value" for="sonos-volume">–</output>
-      <button id="sonos-play" type="button" disabled>▶ Play on Sonos</button>
-      <button id="sonos-stop" type="button" disabled>■ Stop Sonos</button>
+      <div class="control-row">
+        <label for="sonos-room">Room</label>
+        <select id="sonos-room" aria-label="Sonos room" disabled></select>
+        <label for="sonos-volume">Volume</label>
+        <input id="sonos-volume" class="slider sonos-slider" type="range" min="0" max="100" step="1" value="0" disabled>
+        <output id="sonos-volume-value" for="sonos-volume">–</output>
+      </div>
+      <div class="control-actions">
+        <button id="sonos-play" type="button" disabled>▶ Play on Sonos</button>
+        <button id="sonos-stop" type="button" disabled>■ Stop Sonos</button>
+      </div>
     </div>
     <p class="sonos-feedback" id="sonos-feedback" role="status" aria-live="polite"></p>
   </section>

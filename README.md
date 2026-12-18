@@ -53,10 +53,11 @@ docker compose up -d --build music-recogniser
 
 How it works:
 
-- On load and every 30 seconds the dashboard requests `/api/sonos`. The backend uses `soco.discover()` over SSDP to detect Sonos players on the LAN. Only group coordinators are returned as rooms, together with each room's current volume. If the feature is disabled or no rooms are detected, the card stays hidden.
+- On load the backend uses `soco.discover()` over SSDP to detect Sonos players on the LAN; the dashboard asks it to rediscover every 30 seconds. Only group coordinators are returned as rooms. Each room carries its current `volume`, transport `state` (for example `PLAYING`, `STOPPED` or `TRANSITIONING`) and a boolean `playing_turntable`. If the feature is disabled or no rooms are detected, the card stays hidden.
+- The dashboard **tracks the actual Sonos state**, rather than remembering only which button was last clicked. It polls `/api/sonos` every 2 seconds, reading each room's transport state and current media URI through SoCo. A room is marked `playing_turntable` only when its URI matches `SONOS_STREAM_URL` and its state is `PLAYING` or `TRANSITIONING`; unrelated radio or music does not count. The status pill, room option label, auto-selected room and enabled state of **Stop Sonos** all follow this live data. Refresh the page or start playback from the Sonos app/another client and the dashboard still follows where the turntable is actually playing. The room volume slider also follows external Sonos volume changes.
 - Choose a room and press **Play on Sonos**. The browser sends `POST /api/sonos/play` with `{"room":"Living Room"}`. The recogniser finds that discovered room and calls SoCo's `play_uri(..., title="Turntable", start=True)`, which sends `AVTransport.SetAVTransportURI` with the configured `x-rincon-mp3radio://` URI followed by `AVTransport.Play`.
 - Sonos then fetches the MP3 stream from Icecast directly. The audio does not flow through the browser or through the recogniser process.
-- **Stop Sonos** sends `POST /api/sonos/stop` with the room that was started and calls SoCo's `stop()` on it.
+- **Stop Sonos** sends `POST /api/sonos/stop` with `{"all":true}`. The backend finds every room currently reporting turntable playback and calls SoCo's `stop()` on each, returning the stopped room names in `stopped`. Nothing else playing on Sonos is touched.
 - The **Volume** slider is independent of the turntable preamplifier. Releasing it sends `POST /api/sonos/volume` with `{"room":"Living Room","volume":35}`. The backend calls SoCo to set that coordinator's own speaker volume; it does not alter the Icecast stream or the browser player. In a grouped set each member keeps its own volume, just as in the Sonos app.
 - To play on several speakers, group them in the Sonos app first. Sonos exposes the group's coordinator as the room; sending Play to it plays every member. Rooms can be grouped or ungrouped while playback continues. This feature does not change Sonos groups itself.
 
@@ -71,7 +72,10 @@ curl -sS http://127.0.0.1:8081/api/sonos
 curl -sS -X POST http://127.0.0.1:8081/api/sonos/play \
   -H 'Content-Type: application/json' -d '{"room":"Living Room"}'
 curl -sS -X POST http://127.0.0.1:8081/api/sonos/stop \
-  -H 'Content-Type: application/json' -d '{"room":"Living Room"}'
+  -H 'Content-Type: application/json' -d '{"all":true}'
+# Or stop one explicit room:
+# curl -sS -X POST http://127.0.0.1:8081/api/sonos/stop \
+#   -H 'Content-Type: application/json' -d '{"room":"Living Room"}'
 curl -sS -X POST http://127.0.0.1:8081/api/sonos/volume \
   -H 'Content-Type: application/json' -d '{"room":"Living Room","volume":35}'
 ```

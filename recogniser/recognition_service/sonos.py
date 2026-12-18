@@ -26,7 +26,7 @@ class SonosController:
     remain responsive.
     """
 
-    CACHE_SECONDS = 15.0
+    CACHE_SECONDS = 60.0
 
     def __init__(self, config):
         self.config = config
@@ -107,7 +107,27 @@ class SonosController:
                 volume = int(device.volume)
             except Exception:
                 volume = None
-            rooms.append({"name": name, "volume": volume})
+            state = "UNKNOWN"
+            uri = ""
+            try:
+                transport = device.get_current_transport_info() or {}
+                state = str(transport.get("current_transport_state") or "UNKNOWN").upper()
+            except Exception as exc:
+                log.debug("Could not read Sonos transport state for %s: %s", name, exc)
+            try:
+                media = device.get_current_media_info() or {}
+                uri = str(media.get("uri") or "").strip()
+            except Exception as exc:
+                log.debug("Could not read Sonos media URI for %s: %s", name, exc)
+            rooms.append(
+                {
+                    "name": name,
+                    "volume": volume,
+                    "state": state,
+                    "playing_turntable": state in {"PLAYING", "TRANSITIONING"}
+                    and uri == self.config.sonos_stream_url.strip(),
+                }
+            )
         result["rooms"] = rooms
         result["available"] = bool(devices)
         return result
@@ -163,6 +183,26 @@ class SonosController:
 
         log.info("Asked Sonos room '%s' to stop", name)
         return {"ok": True, "room": name, "playing": False}
+
+    def stop_all(self) -> dict:
+        """Stop every coordinator currently playing this turntable stream."""
+        if not self.enabled:
+            raise SonosDisabledError("Sonos control is disabled")
+
+        active = [room["name"] for room in self.status()["rooms"] if room["playing_turntable"]]
+        stopped = []
+        error = None
+        for name in active:
+            try:
+                self.stop(name)
+                stopped.append(name)
+            except SonosError as exc:
+                error = str(exc)
+                log.warning("Could not stop turntable playback on %s: %s", name, exc)
+        result = {"ok": error is None, "stopped": stopped, "playing": False}
+        if error:
+            result["error"] = error
+        return result
 
     def set_volume(self, room: str, volume: int) -> dict:
         if not self.enabled:

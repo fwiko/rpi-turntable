@@ -21,6 +21,8 @@ class FakeDevice:
         self.is_coordinator = coordinator
         self._volume = 25
         self.refuse_volume = False
+        self.state = "STOPPED"
+        self.media_uri = ""
         self.calls = []
 
     @property
@@ -38,6 +40,13 @@ class FakeDevice:
 
     def stop(self):
         self.calls.append(("stop",))
+        self.state = "STOPPED"
+
+    def get_current_transport_info(self):
+        return {"current_transport_state": self.state}
+
+    def get_current_media_info(self):
+        return {"uri": self.media_uri}
 
 
 class SonosControllerTests(unittest.TestCase):
@@ -84,7 +93,10 @@ class SonosControllerTests(unittest.TestCase):
         self.assertTrue(status["available"])
         self.assertEqual(
             status["rooms"],
-            [{"name": "Bedroom", "volume": 25}, {"name": "Living Room", "volume": 25}],
+            [
+                {"name": "Bedroom", "volume": 25, "state": "STOPPED", "playing_turntable": False},
+                {"name": "Living Room", "volume": 25, "state": "STOPPED", "playing_turntable": False},
+            ],
         )
         self.assertIsNone(status["error"])
         self.discover.assert_called_once_with(timeout=3)
@@ -148,6 +160,50 @@ class SonosControllerTests(unittest.TestCase):
         self.assertEqual(self.controller.stop("Bedroom"), {"ok": True, "room": "Bedroom", "playing": False})
         self.assertEqual(bedroom.calls, [("stop",)])
 
+    def test_status_tracks_which_rooms_are_playing_the_turntable(self):
+        bedroom = FakeDevice("Bedroom")
+        bedroom.state, bedroom.media_uri = "TRANSITIONING", STREAM
+        living = FakeDevice("Living Room")
+        living.state, living.media_uri = "PLAYING", STREAM
+        radio = FakeDevice("Kitchen")
+        radio.state, radio.media_uri = "PLAYING", "x-rincon-mp3radio://http://example.test/other.mp3"
+        self.discover.return_value = [bedroom, living, radio]
+
+        rooms = {room["name"]: room for room in self.controller.status()["rooms"]}
+        self.assertTrue(rooms["Bedroom"]["playing_turntable"])
+        self.assertEqual(rooms["Bedroom"]["state"], "TRANSITIONING")
+        self.assertTrue(rooms["Living Room"]["playing_turntable"])
+        self.assertFalse(rooms["Kitchen"]["playing_turntable"])
+        self.assertEqual(rooms["Kitchen"]["state"], "PLAYING")
+
+        living.state = "STOPPED"
+        rooms = {room["name"]: room for room in self.controller.status()["rooms"]}
+        self.assertFalse(rooms["Living Room"]["playing_turntable"])
+        self.discover.assert_called_once()
+
+    def test_stop_all_stops_only_turntable_playback_rooms(self):
+        bedroom = FakeDevice("Bedroom")
+        bedroom.state, bedroom.media_uri = "PLAYING", STREAM
+        living = FakeDevice("Living Room")
+        living.state, living.media_uri = "PLAYING", "x-rincon-mp3radio://http://example.test/radio.mp3"
+        kitchen = FakeDevice("Kitchen")
+        kitchen.state, kitchen.media_uri = "PLAYING", STREAM
+        self.discover.return_value = [bedroom, kitchen, living]
+
+        result = self.controller.stop_all()
+        self.assertEqual(result, {"ok": True, "stopped": ["Bedroom", "Kitchen"], "playing": False})
+        self.assertEqual(bedroom.calls, [("stop",)])
+        self.assertEqual(kitchen.calls, [("stop",)])
+        self.assertEqual(living.calls, [])
+        self.assertEqual(living.state, "PLAYING")
+
+    def test_stop_all_is_idempotent_when_nothing_is_playing(self):
+        bedroom = FakeDevice("Bedroom")
+        bedroom.media_uri = STREAM
+        self.discover.return_value = [bedroom]
+        self.assertEqual(self.controller.stop_all(), {"ok": True, "stopped": [], "playing": False})
+        self.assertEqual(bedroom.calls, [])
+
     def test_set_volume_validates_range_and_updates_soco_device(self):
         bedroom = FakeDevice("Bedroom")
         self.discover.return_value = [bedroom]
@@ -156,7 +212,10 @@ class SonosControllerTests(unittest.TestCase):
             {"ok": True, "room": "Bedroom", "volume": 47},
         )
         self.assertEqual(bedroom.volume, 47)
-        self.assertEqual(self.controller.status()["rooms"], [{"name": "Bedroom", "volume": 47}])
+        self.assertEqual(
+            self.controller.status()["rooms"],
+            [{"name": "Bedroom", "volume": 47, "state": "STOPPED", "playing_turntable": False}],
+        )
         for invalid in (-1, 101, 12.5, True, "20"):
             with self.assertRaises(ValueError):
                 self.controller.set_volume("Bedroom", invalid)

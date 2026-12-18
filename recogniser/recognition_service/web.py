@@ -115,13 +115,19 @@ def create_app(
 
     async def sonos_stop(request):
         try:
-            room = await requested_room(request)
-            result = await asyncio.to_thread(sonos.stop, room)
+            payload = await request_payload(request)
+            if payload.get("all") is True:
+                result = await asyncio.to_thread(sonos.stop_all)
+            else:
+                room = payload.get("room")
+                if not isinstance(room, str) or not room.strip() or len(room) > 128:
+                    raise ValueError("Choose a Sonos room")
+                result = await asyncio.to_thread(sonos.stop, room.strip())
         except ValueError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
         except SonosError as exc:
             return sonos_error(exc)
-        return web.json_response(result)
+        return web.json_response(result, status=200 if result.get("ok", True) else 502)
 
     async def sonos_volume(request):
         try:
