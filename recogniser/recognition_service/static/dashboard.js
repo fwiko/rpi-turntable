@@ -217,7 +217,7 @@
 
       sonosRoom.replaceChildren(...sonosRooms.map((room) => el("option", {
         value: room.name,
-        textContent: room.playing_turntable ? `${room.name} · Playing` : room.name,
+        textContent: room.playing_turntable ? `● ${room.name}` : room.name,
       })));
       const names = sonosRooms.map((room) => room.name);
       const active = activeSonosRooms();
@@ -318,12 +318,21 @@
   // ---- turntable software preamplifier ----------------------------------
   const gainCard = $("input-gain-card"), gainSlider = $("gain-slider"), gainValue = $("gain-value");
   const gainFeedback = $("gain-feedback");
-  let gainReady = false, gainBusy = false, gainCommitted = 0;
+  let gainReady = false, gainBusy = false, gainCommitted = 0, gainFeedbackTimer = null;
 
   const fmtGain = (db) => `${Number(db).toFixed(Number.isInteger(Number(db)) ? 0 : 1)} dB`;
-  function setGainFeedback(message, failed = false) {
+  function setGainFeedback(message, failed = false, clearAfter = 0) {
+    clearTimeout(gainFeedbackTimer);
     gainFeedback.textContent = message || "";
     gainFeedback.classList.toggle("error", failed);
+    if (clearAfter > 0 && !failed) {
+      gainFeedbackTimer = setTimeout(() => {
+        if (gainFeedback.textContent === message) {
+          gainFeedback.textContent = "";
+          gainFeedback.classList.remove("error");
+        }
+      }, clearAfter);
+    }
   }
   function renderGainControls() {
     gainSlider.disabled = !gainReady || gainBusy;
@@ -371,7 +380,7 @@
       try { data = await response.json(); } catch { /* handled below */ }
       if (!response.ok || data.ok === false) throw new Error(data.error || "Could not change input gain");
       showGain(data.gain_db);
-      setGainFeedback(`Input gain is ${fmtGain(data.gain_db)} (${Number(data.linear).toFixed(2)}×).`);
+      setGainFeedback(`Input gain is ${fmtGain(data.gain_db)} (${Number(data.linear).toFixed(2)}×).`, false, 3000);
     } catch (error) {
       gainSlider.value = String(gainCommitted);
       gainValue.textContent = fmtGain(gainCommitted);
