@@ -22,6 +22,19 @@ log = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
 
 
+@web.middleware
+async def response_cache_headers(request, handler):
+    """Keep deploys immediately visible instead of serving stale dashboard assets."""
+    response = await handler(request)
+    if not response.prepared:
+        if request.path == "/" or request.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        elif request.path.startswith("/api/") or request.path == "/healthz":
+            response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    return response
+
+
 def create_app(
     config: Config,
     service,
@@ -215,7 +228,7 @@ def create_app(
     async def health(_request):
         return web.json_response({"ok": True})
 
-    app = web.Application()
+    app = web.Application(middlewares=[response_cache_headers])
     app.router.add_get("/", index)
     app.router.add_get("/live.mp3", live_stream)
     app.router.add_get("/api/status", status)
@@ -227,6 +240,8 @@ def create_app(
     app.router.add_post("/api/sonos/stop", sonos_stop)
     app.router.add_post("/api/sonos/volume", sonos_volume)
     app.router.add_post("/api/sonos/align-volume", sonos_align_volume)
+    # Short alias for clients cached before the original button endpoint fix.
+    app.router.add_post("/api/sonos/align", sonos_align_volume)
     app.router.add_get("/api/gain", input_gain_status)
     app.router.add_post("/api/gain", input_gain_set)
     app.router.add_get("/api/events", sse)

@@ -31,6 +31,8 @@ The recogniser serves a web dashboard on port **8081**:
 
 It updates live over Server-Sent Events. The JSON API is available too: `/api/status`, `/api/history?limit=N`, `/api/stats`, `/api/config`, `/api/gain`, `/api/events` (SSE), `/api/sonos`, `/api/sonos/play`, `/api/sonos/stop`, `/api/sonos/volume`, `/api/sonos/align-volume` and `/healthz`.
 
+Dashboard HTML and static assets are served with `Cache-Control: no-cache, must-revalidate`, so a normal refresh picks up a newly deployed UI instead of reusing a stale cached copy; API responses use `no-store`. `/api/sonos/align` is kept as a short compatibility alias for `/api/sonos/align-volume`, so cached clients from the original button release also work.
+
 The raw-snippet browser on port 8080 is now opt-in: `docker compose --profile debug up -d`.
 
 Sonos direct output (optional)
