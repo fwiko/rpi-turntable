@@ -1,7 +1,9 @@
 import asyncio
 import json
 import logging
+import os
 from pathlib import Path
+from urllib.parse import quote_plus
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
@@ -9,6 +11,7 @@ from .config import Config
 from .events import EventHub
 from .gain import GainError, InputGainController
 from .history import History
+from .models.track import Track
 from .sonos import (
     SonosController,
     SonosDisabledError,
@@ -20,6 +23,99 @@ from .sonos import (
 log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
+ITUNES_SEARCH_URL = "https://itunes.apple.com/search"
+
+
+def _shazam_search_url(artist: str, title: str) -> str:
+    return "https://www.shazam.com/search?q=" + quote_plus(f"{artist} {title}")
+
+
+def _optional_text(payload: dict, key: str, limit: int = 300) -> str | None:
+    value = payload.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{key} must be text")
+    value = value.strip()
+    if not value:
+        return None
+    if len(value) > limit:
+        raise ValueError(f"{key} is too long")
+    return value
+
+
+def _optional_url(payload: dict, key: str) -> str | None:
+    value = _optional_text(payload, key, limit=1000)
+    if value is None:
+        return None
+    if not (value.startswith("http://") or value.startswith("https://")):
+        raise ValueError(f"{key} must be an http(s) URL")
+    return value
+
+
+def _track_from_payload(payload: dict) -> Track:
+    artist = _optional_text(payload, "artist", limit=200)
+    title = _optional_text(payload, "title", limit=200)
+    if not artist or not title:
+        raise ValueError("Artist and title are required")
+    album = _optional_text(payload, "album", limit=200)
+    duration = payload.get("duration_seconds")
+    if duration is not None:
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)):
+            raise ValueError("duration_seconds must be a number")
+        duration = float(duration)
+        if not 0 < duration <= 86_400:
+            raise ValueError("duration_seconds is out of range")
+    cover_url = _optional_url(payload, "cover_url")
+    shazam_url = _optional_url(payload, "shazam_url") or _shazam_search_url(artist, title)
+    return Track(
+        artist=artist,
+        title=title,
+        duration_seconds=duration,
+        album=album,
+        cover_url=cover_url,
+        shazam_url=shazam_url,
+    )
+
+
+def _review_payload(row: dict) -> dict:
+    shazam_guess = None
+    if row.get("shazam_artist") or row.get("shazam_title"):
+        shazam_guess = {
+            "artist": row.get("shazam_artist"),
+            "title": row.get("shazam_title"),
+            "album": row.get("shazam_album"),
+            "duration_seconds": row.get("shazam_duration"),
+            "cover_url": row.get("shazam_cover_url"),
+            "shazam_url": row.get("shazam_url"),
+        }
+    resolved = None
+    if row.get("resolved_artist") or row.get("resolved_title"):
+        resolved = {
+            "artist": row.get("resolved_artist"),
+            "title": row.get("resolved_title"),
+            "album": row.get("resolved_album"),
+            "duration_seconds": row.get("resolved_duration"),
+            "cover_url": row.get("resolved_cover_url"),
+            "shazam_url": row.get("resolved_shazam_url"),
+        }
+    has_clip = bool(row.get("clip_file"))
+    return {
+        "id": row["id"],
+        "created_at": row["created_at"],
+        "started_at": row["started_at"],
+        "ended_at": row["ended_at"],
+        "reason": row["reason"],
+        "status": row["status"],
+        "note": row.get("note"),
+        "live": row.get("ended_at") is None and row.get("status") == "pending",
+        "clip_available": has_clip,
+        "clip_url": f"/api/reviews/{row['id']}/clip" if has_clip else None,
+        "fingerprints": int(row.get("fingerprint_count") or 0),
+        "shazam_guess": shazam_guess,
+        "resolved": resolved,
+        "play_id": row.get("play_id"),
+    }
 
 
 @web.middleware
@@ -27,7 +123,7 @@ async def response_cache_headers(request, handler):
     """Keep deploys immediately visible instead of serving stale dashboard assets."""
     response = await handler(request)
     if not response.prepared:
-        if request.path == "/" or request.path.startswith("/static/"):
+        if request.path == "/" or request.path == "/review" or request.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
         elif request.path.startswith("/api/") or request.path == "/healthz":
             response.headers.setdefault("Cache-Control", "no-store")
@@ -199,6 +295,155 @@ def create_app(
             return web.json_response({"ok": False, "error": str(exc)}, status=503)
         return web.json_response({"ok": True, **result})
 
+    async def review_page(_request):
+        return web.FileResponse(STATIC_DIR / "review.html")
+
+    async def reviews_list(request):
+        status = request.query.get("status", "pending")
+        if status not in ("pending", "resolved", "all"):
+            return web.json_response({"error": "Unknown status filter"}, status=400)
+        try:
+            limit = max(1, min(int(request.query.get("limit", 50)), 100))
+        except ValueError:
+            limit = 50
+        rows = history.reviews(status, limit)
+        return web.json_response(
+            {
+                "reviews": [_review_payload(row) for row in rows],
+                "pending_count": history.pending_review_count(),
+            }
+        )
+
+    async def review_clip(request):
+        review = history.get_review(int(request.match_info["id"]))
+        if not review or not review.get("clip_file"):
+            raise web.HTTPNotFound(text="Clip no longer available")
+        filename = os.path.basename(review["clip_file"])
+        path = Path(config.resolved_clip_dir) / filename
+        if not path.is_file():
+            raise web.HTTPNotFound(text="Clip no longer available")
+        size = path.stat().st_size
+        range_header = request.headers.get("Range")
+        start, end, partial = 0, size - 1, False
+        if range_header and range_header.startswith("bytes="):
+            spec = range_header[6:].split(",")[0].strip()
+            try:
+                if spec.startswith("-"):
+                    length = int(spec[1:])
+                    start = max(0, size - length)
+                    end = size - 1
+                else:
+                    first, last = spec.split("-", 1)
+                    start = int(first)
+                    end = int(last) if last else size - 1
+                    end = min(end, size - 1)
+                if start < 0 or start > end or start >= size:
+                    raise ValueError
+                partial = True
+            except ValueError:
+                return web.Response(
+                    status=416, headers={"Content-Range": f"bytes */{size}"}
+                )
+        with open(path, "rb") as source:
+            source.seek(start)
+            body = source.read(end - start + 1)
+        headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
+        if partial:
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        return web.Response(
+            body=body, status=206 if partial else 200, content_type="audio/wav", headers=headers
+        )
+
+    async def review_search(request):
+        query_text = (request.query.get("q") or "").strip()
+        if len(query_text) < 2:
+            return web.json_response({"results": []})
+        params = {
+            "term": query_text[:200],
+            "media": "music",
+            "entity": "song",
+            "limit": "8",
+            "country": os.getenv("ITUNES_COUNTRY", "GB"),
+        }
+        timeout = ClientTimeout(total=8)
+        try:
+            async with ClientSession(timeout=timeout) as session:
+                async with session.get(ITUNES_SEARCH_URL, params=params) as response:
+                    if response.status != 200:
+                        raise ClientError(f"iTunes returned {response.status}")
+                    data = await response.json(content_type=None)
+        except Exception as exc:
+            log.warning("Song search failed: %s", exc)
+            return web.json_response(
+                {"ok": False, "error": "Song search is unavailable right now"},
+                status=502,
+            )
+        results = []
+        for item in (data or {}).get("results") or []:
+            artist = item.get("artistName")
+            title = item.get("trackName")
+            if not isinstance(artist, str) or not isinstance(title, str):
+                continue
+            if not artist.strip() or not title.strip():
+                continue
+            artwork = item.get("artworkUrl100") or item.get("artworkUrl60")
+            cover_url = None
+            if isinstance(artwork, str):
+                cover_url = artwork.replace("100x100bb", "600x600bb").replace(
+                    "100x100", "600x600"
+                )
+            millis = item.get("trackTimeMillis")
+            results.append(
+                {
+                    "artist": artist,
+                    "title": title,
+                    "album": item.get("collectionName"),
+                    "duration_seconds": (
+                        round(millis / 1000)
+                        if isinstance(millis, (int, float)) and not isinstance(millis, bool)
+                        else None
+                    ),
+                    "cover_url": cover_url,
+                    "shazam_url": _shazam_search_url(artist, title),
+                }
+            )
+        return web.json_response({"results": results})
+
+    async def review_classify(request):
+        try:
+            review_id = int(request.match_info["id"])
+            payload = await request_payload(request)
+            track = _track_from_payload(payload)
+            result = await service.classify_review(review_id, track)
+        except LookupError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except Exception:
+            log.exception("Could not classify review %s", request.match_info.get("id"))
+            return web.json_response(
+                {"ok": False, "error": "Could not save the classification"}, status=500
+            )
+        return web.json_response(
+            {
+                "ok": True,
+                "review": _review_payload(result["review"]),
+                "track": result["track"],
+            }
+        )
+
+    async def review_dismiss(request):
+        try:
+            review_id = int(request.match_info["id"])
+            result = service.dismiss_review(review_id)
+        except LookupError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.json_response(
+            {"ok": True, "review": _review_payload(result["review"])}
+        )
+
     async def sse(request):
         resp = web.StreamResponse(
             headers={
@@ -230,11 +475,17 @@ def create_app(
 
     app = web.Application(middlewares=[response_cache_headers])
     app.router.add_get("/", index)
+    app.router.add_get("/review", review_page)
     app.router.add_get("/live.mp3", live_stream)
     app.router.add_get("/api/status", status)
     app.router.add_get("/api/history", recent)
     app.router.add_get("/api/stats", stats)
     app.router.add_get("/api/config", client_config)
+    app.router.add_get("/api/reviews", reviews_list)
+    app.router.add_get("/api/reviews/search", review_search)
+    app.router.add_get(r"/api/reviews/{id:\d+}/clip", review_clip)
+    app.router.add_post(r"/api/reviews/{id:\d+}/classify", review_classify)
+    app.router.add_post(r"/api/reviews/{id:\d+}/dismiss", review_dismiss)
     app.router.add_get("/api/sonos", sonos_status)
     app.router.add_post("/api/sonos/play", sonos_play)
     app.router.add_post("/api/sonos/stop", sonos_stop)

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f4f3ed" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#181c19" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Turntable">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Review clips · Turntable</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.json">
+<link rel="stylesheet" href="/static/dashboard.css">
+<script defer src="/static/review.js"></script>
+</head>
+<body class="review-page">
+<main>
+  <header>
+    <h1><span class="record-mark" aria-hidden="true"></span>Review clips</h1>
+    <a class="back-link" href="/">← Now playing</a>
+    <button id="theme" type="button" title="Toggle theme" aria-label="Toggle theme">◐</button>
+  </header>
+
+  <section class="card review-intro" aria-labelledby="review-intro-h">
+    <h2 id="review-intro-h">Local FFT check</h2>
+    <p>Shazam runs first on every 12-second snippet. When it fails, or the spectral check suggests the track changed while Shazam kept reusing the same match, the clip lands here so you can listen and identify the song yourself.</p>
+    <p>Confirming a song adds it to your history and to the local reference library, so future plays can be recognised by FFT without Shazam. Only the 10 most recent clips are kept as audio; their FFT data stays in the database.</p>
+    <p id="pending-summary" class="review-summary" role="status" aria-live="polite">Loading…</p>
+  </section>
+
+  <section class="review-list" id="reviews" aria-live="polite"></section>
+
+  <section class="card" id="resolved-card" aria-labelledby="resolved-h" hidden>
+    <h2 id="resolved-h">Recently resolved</h2>
+    <ul class="resolved-list" id="resolved"></ul>
+  </section>
+</main>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

@@ -5,7 +5,7 @@ A system that streams audio from a turntable to an Icecast server, segments the 
 This repository contains the following:
 - Stream input: [stream/stream.liq](stream/stream.liq) used by the Liquidsoap container.
 - Segmenter: [segmenter/Dockerfile](segmenter/Dockerfile) that uses ffmpeg to segment the Icecast stream into snippets and writes them to the shared `/audio` volume.
-- Recogniser service: Dockerised Python service in [recogniser/](recogniser) that monitors `/audio`, recognises tracks, updates Icecast and scrobbles to Last.fm.
+- Recogniser service: Dockerised Python service in [recogniser/](recogniser) that monitors `/audio`, recognises tracks, updates Icecast and scrobbles to Last.fm. It now also runs a local FFT fallback that detects song changes, matches previously confirmed recordings, and queues unrecognised or suspect clips for manual review on `/review`.
 - Optional speaker output: an opt-in **Speaker output** card on the dashboard uses the **Sonos** provider via [Python SoCo](https://github.com/SoCo/SoCo) to discover rooms and send the selected coordinator `SetAVTransportURI` followed by `Play`.
 - Orchestration: [docker-compose.yml](docker-compose.yml)
 
@@ -27,13 +27,26 @@ The recogniser serves a web dashboard on port **8081**:
 - **Speaker output (optional):** when Sonos control is enabled and speakers are detected, a room selector, **room volume slider**, and **Play** / **Stop** buttons appear in a card tagged with the **Sonos** provider. The UI name is provider-neutral, but Sonos is currently the only implemented provider. See [Sonos direct output](#sonos-direct-output-optional).
 - **Turntable input gain:** a software preamplifier slider boosts or attenuates the turntable signal before it is encoded into the stream. It affects both the browser and Sonos. See [Turntable input amplification](#turntable-input-amplification).
 - **Stats:** tracks, listening time and scrobbles over the last 24h, a tracks-per-hour chart and top artists for the last 7 days.
+- **Review clips:** a link in the header opens `/review`, the manual classification page for clips that Shazam could not identify (or that the local FFT check thinks Shazam misidentified). The badge shows how many clips are waiting.
 - **Recently played:** the play history, kept in SQLite on the `data` volume so it survives restarts.
 
-It updates live over Server-Sent Events. The JSON API is available too: `/api/status`, `/api/history?limit=N`, `/api/stats`, `/api/config`, `/api/gain`, `/api/events` (SSE), `/api/sonos`, `/api/sonos/play`, `/api/sonos/stop`, `/api/sonos/volume`, `/api/sonos/align-volume` and `/healthz`.
+It updates live over Server-Sent Events. The JSON API is available too: `/api/status`, `/api/history?limit=N`, `/api/stats`, `/api/config`, `/api/gain`, `/api/events` (SSE), `/api/reviews`, `/api/reviews/search`, `/api/reviews/<id>/clip`, `/api/reviews/<id>/classify`, `/api/reviews/<id>/dismiss`, `/api/sonos`, `/api/sonos/play`, `/api/sonos/stop`, `/api/sonos/volume`, `/api/sonos/align-volume` and `/healthz`.
 
 Dashboard HTML and static assets are served with `Cache-Control: no-cache, must-revalidate`, so a normal refresh picks up a newly deployed UI instead of reusing a stale cached copy; API responses use `no-store`. `/api/sonos/align` is kept as a short compatibility alias for `/api/sonos/align-volume`, so cached clients from the original button release also work.
 
 The raw-snippet browser on port 8080 is now opt-in: `docker compose --profile debug up -d`.
+
+Local FFT fallback and review clips
+----------------------------------
+
+Each 12-second audio snippet goes through the pipeline **song play → Shazam check → local FFT check → loop**. The local check is pure numpy and needs no network:
+
+- **Band fingerprint:** 16 log-spaced FFT band energies per frame (stored compressed in SQLite for every snippet, and kept even after audio clips rotate out). Comparing consecutive snippets' 1-second edges, dynamic profiles and internal jumps detects a change between songs.
+- **Landmark hashes:** stable spectral peaks paired in time, stored with a fingerprint when it is linked to a reference or review item. Matching uses a time-offset histogram, so the same passage on another play (even with different gain/turntable noise) matches while another song does not.
+- **Shazam first:** Shazam's result wins when present. If Shazam fails, a confident match against the local reference library identifies the track instead (and a very strong local match overrules a contradictory Shazam ID).
+- **Unrecognised songs:** after `FFT_REVIEW_AFTER_MISSES` consecutive misses the snippet is saved as a pending review clip. If the spectrum changes while a recognised track is still being reported, a **Check match** review item is queued without interrupting playback. When a later Shazam/local ID arrives, the pending review is marked superseded automatically.
+- **Review page:** open **Review clips** (`/review`) from the dashboard header. Play the stored WAV sample, search the iTunes catalogue for the song (no API key; proxied by the server), or type artist/title/album/duration manually, then confirm. Confirming inserts the play into history with the same metadata fields as a Shazam result, adds the review's fingerprints to the local reference library, and makes future plays recognisable locally. You can also ignore a clip.
+- **Retention:** only the newest `REVIEW_CLIP_LIMIT` (default 10) audio samples are kept under the `data` volume (`/data/reference_clips`). FFT fingerprints and hash data remain in SQLite, and older review items can still be classified from the page. Threshold settings are documented in [.env.example](.env.example).
 
 Sonos direct output (optional)
 ------------------------------

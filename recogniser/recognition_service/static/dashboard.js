@@ -603,6 +603,13 @@
   function applySnapshot(data) {
     snap = data;
     clockSkew = Date.now() / 1000 - data.server_time;
+    const pending = Number(data.pending_reviews) || 0;
+    const count = $("review-count");
+    count.textContent = pending;
+    count.hidden = pending <= 0;
+    $("review-link").title = pending
+      ? `${pending} clip${pending === 1 ? "" : "s"} waiting for review`
+      : "Listen to and classify clips the local FFT check flagged";
     renderStatus(data.status);
     renderNow();
   }

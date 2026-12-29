@@ -1,4 +1,5 @@
 import os
+import tempfile
 from dataclasses import dataclass, field
 from typing import Tuple
 
@@ -85,6 +86,54 @@ class Config:
     resume_window_seconds: float = field(
         default_factory=lambda: _env_float("RESUME_WINDOW_SECONDS", 300.0)
     )
+
+    # Local FFT fallback and manual review queue.
+    local_fft_enabled: bool = field(
+        default_factory=lambda: _env_bool("LOCAL_FFT_ENABLED", True)
+    )
+    fft_change_threshold: float = field(
+        default_factory=lambda: _env_float("FFT_CHANGE_THRESHOLD", 3.0)
+    )
+    fft_std_threshold: float = field(
+        default_factory=lambda: _env_float("FFT_STD_THRESHOLD", 3.5)
+    )
+    fft_internal_threshold: float = field(
+        default_factory=lambda: _env_float("FFT_INTERNAL_THRESHOLD", 10.0)
+    )
+    fft_match_threshold: float = field(
+        default_factory=lambda: _env_float("FFT_MATCH_THRESHOLD", 0.08)
+    )
+    fft_strong_match_threshold: float = field(
+        default_factory=lambda: _env_float("FFT_STRONG_MATCH_THRESHOLD", 0.2)
+    )
+    fft_review_after_misses: int = field(
+        default_factory=lambda: _env_int("FFT_REVIEW_AFTER_MISSES", 2)
+    )
+    fft_miss_limit: int = field(
+        default_factory=lambda: _env_int("FFT_MISS_LIMIT", 3)
+    )
+    fft_weak_change_threshold: float = field(
+        default_factory=lambda: _env_float("FFT_WEAK_CHANGE_THRESHOLD", 0.6)
+    )
+    review_clip_limit: int = field(
+        default_factory=lambda: _env_int("REVIEW_CLIP_LIMIT", 10)
+    )
+    review_clip_dir: str = field(
+        default_factory=lambda: _env("REVIEW_CLIP_DIR")
+    )
+
+    @property
+    def resolved_clip_dir(self) -> str:
+        explicit = self.review_clip_dir.strip()
+        if explicit:
+            return explicit
+        if self.db_path == ":memory:":
+            return os.path.join(
+                tempfile.gettempdir(), "turntable-review-clips"
+            )
+        return os.path.join(
+            os.path.dirname(self.db_path) or ".", "reference_clips"
+        )
 
     @property
     def icecast_metadata_url(self) -> str:

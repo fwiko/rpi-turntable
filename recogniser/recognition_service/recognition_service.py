@@ -1,20 +1,44 @@
 import asyncio
 import logging
 import time
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
 
+from . import spectral
 from .audio_processor import AudioProcessor
+from .clips import ClipStore
 from .config import Config
 from .events import EventHub
 from .gain import GainError, InputGainController
 from .history import History
 from .icecast import Icecast
 from .lastfm import LastFm
+from .local_library import LocalLibrary, LocalMatch
 from .models.state import State
 from .models.track import Track
 from .music_recogniser import MusicRecogniser
 
 log = logging.getLogger(__name__)
+
+
+@dataclass
+class LocalState:
+    """Tracking for the local FFT fallback pipeline."""
+
+    prev: Optional[spectral.Analysis] = None
+    change_score: float = 0.0
+    change_metrics: dict = field(default_factory=dict)
+    last_boundary: bool = False
+    segment_active: bool = False
+    segment_started_at: Optional[float] = None
+    review_id: Optional[int] = None
+    review_reason: Optional[str] = None
+    review_dismissed: bool = False
+    miss_streak: int = 0
+    miss_started_at: Optional[float] = None
+    miss_snips: List[Tuple[Optional[int], spectral.Analysis]] = field(default_factory=list)
+    last_match: Optional[dict] = None
+    sample_counter: int = 0
 
 
 class RecognitionService:
@@ -34,6 +58,11 @@ class RecognitionService:
         self.icecast = Icecast(config)
         self.lastfm = LastFm(config) if config.lastfm_enabled else None
         self.state = State()
+        self.library = LocalLibrary(history) if config.local_fft_enabled else None
+        self.clips = ClipStore(
+            config.resolved_clip_dir, limit=config.review_clip_limit
+        )
+        self.local = LocalState()
         self._last_processed: Optional[str] = None
         self._restore_open_play()
 
@@ -91,6 +120,13 @@ class RecognitionService:
             ),
             "last_check_at": s.last_check_at,
             "last_match_at": s.last_match_at,
+            "pending_reviews": self.history.pending_review_count(),
+            "fft": {
+                "enabled": self.config.local_fft_enabled,
+                "last_change_score": round(self.local.change_score, 3),
+                "last_boundary": bool(self.local.last_boundary),
+                "last_match": self.local.last_match,
+            },
             "server_time": time.time(),
         }
 
@@ -99,7 +135,7 @@ class RecognitionService:
 
     # ---- track lifecycle --------------------------------------------------
 
-    async def end_current_track(self):
+    async def end_current_track(self, ended_at: Optional[float] = None):
         """Scrobble if eligible, then close the history row."""
         if not self.state.current_track:
             return
@@ -107,43 +143,79 @@ class RecognitionService:
         # one final attempt now even if the periodic retry backoff is active.
         await self.check_scrobble(force=True)
         if self.state.play_id is not None:
-            self.history.end_play(self.state.play_id)
+            self.history.end_play(self.state.play_id, ended_at)
         self.state.reset()
+
+    def _reset_segment_state(self):
+        self.local.prev = None
+        self.local.change_score = 0.0
+        self.local.change_metrics = {}
+        self.local.last_boundary = False
+        self.local.segment_active = False
+        self.local.segment_started_at = None
+        self.local.review_id = None
+        self.local.review_reason = None
+        self.local.review_dismissed = False
+        self.local.miss_streak = 0
+        self.local.miss_started_at = None
+        self.local.miss_snips = []
 
     async def handle_silence(self):
         self.state.silent_count += 1
         self.state.status = "silent"
+        # Silence breaks the continuity that the FFT boundary comparison uses.
+        self.local.prev = None
+        self.local.change_score = 0.0
+        self.local.last_boundary = False
 
-        if (
-            self.state.silent_count >= self.config.silence_reset_count
-            and self.state.current_track
-        ):
-            log.info("Silence detected, clearing now playing")
-            await self.end_current_track()
-            await self.run_blocking(self.icecast.update_metadata, None)
-            self.publish("history")
+        if self.state.silent_count >= self.config.silence_reset_count:
+            if self.state.current_track:
+                log.info("Silence detected, clearing now playing")
+                await self.end_current_track()
+                await self.run_blocking(self.icecast.update_metadata, None)
+                self.publish("history")
+            if self.local.review_id is not None:
+                self.history.close_review(self.local.review_id, ended_at=time.time())
+                self.publish("history")
+            self._reset_segment_state()
 
-    def handle_track_detection(self, track: Track) -> bool:
+    def handle_track_detection(self, track: Track, required: Optional[int] = None) -> bool:
         if track == self.state.last_detected:
             self.state.detect_count += 1
         else:
             self.state.last_detected = track
             self.state.detect_count = 1
 
-        return self.state.detect_count >= self.config.debounce_required
+        needed = self.config.debounce_required if required is None else max(1, int(required))
+        return self.state.detect_count >= needed
 
-    async def handle_new_track(self, track: Track):
-        await self.end_current_track()
+    async def handle_new_track(
+        self,
+        track: Track,
+        started_at: Optional[float] = None,
+        end_previous_at: Optional[float] = None,
+    ):
+        await self.end_current_track(ended_at=end_previous_at)
 
         now = time.time()
+        start_time = started_at if started_at is not None else now
         self.state.current_track = track
-        self.state.start_time = now
+        self.state.start_time = start_time
         self.state.scrobbled = False
-        self.state.play_id = self.history.start_play(track, now)
+        self.state.play_id = self.history.start_play(track, start_time)
         # end_current_track() reset the debounce state; restore it so the
         # next matching snippet doesn't look like a fresh detection.
         self.state.last_detected = track
         self.state.detect_count = self.config.debounce_required
+
+        self.local.segment_started_at = start_time
+        self.local.sample_counter = 0
+        self.local.review_id = None
+        self.local.review_reason = None
+        self.local.review_dismissed = False
+        self.local.miss_streak = 0
+        self.local.miss_started_at = None
+        self.local.miss_snips = []
 
         await self.run_blocking(self.icecast.update_metadata, track)
         if self.lastfm:
@@ -184,6 +256,440 @@ class RecognitionService:
                 s.current_track,
                 delay,
             )
+
+    # ---- local FFT fallback & manual review queue -------------------------
+
+    def _store_analysis(self, analysis: spectral.Analysis, now: float) -> Optional[int]:
+        try:
+            return self.history.add_fingerprint(
+                captured_at=now,
+                duration=analysis.duration,
+                sample_rate=analysis.sample_rate,
+                frames=analysis.frames,
+                band_count=analysis.band_count,
+                band_data=spectral.encode_bands(analysis.bands),
+            )
+        except Exception:
+            log.exception("Could not store local FFT fingerprint")
+            return None
+
+    def _ensure_hashes(self, fp_id: Optional[int], analysis: Optional[spectral.Analysis]):
+        if fp_id is None or analysis is None:
+            return
+        try:
+            blob = spectral.encode_hashes(analysis.hash_keys, analysis.hash_times)
+            self.history.set_fingerprint_hashes(fp_id, blob, analysis.hash_total)
+        except Exception:
+            log.exception("Could not store local FFT hashes")
+
+    def _update_local_metrics(self, analysis: spectral.Analysis) -> bool:
+        local = self.local
+        if local.prev is None or not local.segment_active:
+            local.prev = analysis
+            local.change_score = 0.0
+            local.last_boundary = False
+            local.change_metrics = {}
+            if not local.segment_active:
+                local.segment_active = True
+                local.segment_started_at = time.time() - analysis.duration
+            return False
+
+        metrics = spectral.boundary_metrics(
+            local.prev,
+            analysis,
+            edge_threshold=self.config.fft_change_threshold,
+            std_threshold=self.config.fft_std_threshold,
+            internal_threshold=self.config.fft_internal_threshold,
+        )
+        local.prev = analysis
+        local.change_score = metrics.score
+        local.last_boundary = metrics.boundary
+        local.change_metrics = metrics.to_dict()
+        return metrics.boundary
+
+    def _boundary_start(self, now: float, analysis: spectral.Analysis) -> float:
+        """Estimate where the new segment began inside the current snippet."""
+        start = now - analysis.duration
+        base = self.state.start_time if self.state.current_track is not None else None
+        if base is not None and start < base + 0.001:
+            # The current play began within the last snippet (fast transitions
+            # or tests); split it in half rather than producing a negative row.
+            start = (base + now) / 2.0 if now > base else base
+        return start
+
+    def _link_review_fp(
+        self,
+        review_id: Optional[int],
+        fp_id: Optional[int],
+        analysis: Optional[spectral.Analysis],
+    ):
+        if review_id is None or fp_id is None:
+            return
+        self._ensure_hashes(fp_id, analysis)
+        try:
+            self.history.link_review_fingerprint(review_id, fp_id)
+        except Exception:
+            log.exception("Could not link FFT fingerprint to review %s", review_id)
+
+    def _store_clip(self, review_id: int, source_path: Optional[str]):
+        if not source_path:
+            return
+        saved, removed = self.clips.save(review_id, source_path)
+        if saved:
+            self.history.set_review_clip(review_id, saved)
+        for filename in removed:
+            self.history.clear_review_clip_by_file(filename)
+
+    def _create_review_segment(
+        self,
+        reason: str,
+        analysis: spectral.Analysis,
+        fp_id: Optional[int],
+        source_path: Optional[str],
+        now: float,
+        started_at: Optional[float] = None,
+        shazam_track: Optional[Track] = None,
+        play_id: Optional[int] = None,
+        link_misses: bool = True,
+    ) -> int:
+        start = started_at if started_at is not None else now - analysis.duration
+        review_id = self.history.create_review(
+            reason,
+            start,
+            shazam_track=shazam_track,
+            play_id=play_id,
+        )
+        self._link_review_fp(review_id, fp_id, analysis)
+        if link_misses:
+            for miss_fp_id, miss_analysis in self.local.miss_snips:
+                if miss_fp_id != fp_id:
+                    self._link_review_fp(review_id, miss_fp_id, miss_analysis)
+        self._store_clip(review_id, source_path)
+        self.local.review_id = review_id
+        self.local.review_reason = reason
+        self.local.review_dismissed = False
+        self.local.segment_started_at = start
+        self.local.miss_streak = 0
+        self.local.miss_started_at = None
+        self.local.miss_snips = []
+        log.info(
+            "Queued %s review #%d for %.1f s segment starting %.1f",
+            reason,
+            review_id,
+            analysis.duration,
+            start,
+        )
+        return review_id
+
+    def _flag_suspect_review(
+        self,
+        track: Track,
+        analysis: spectral.Analysis,
+        fp_id: Optional[int],
+        source_path: Optional[str],
+        now: float,
+    ):
+        """Audio changed while the same track is still being reported."""
+        if self.local.review_id is not None:
+            review = self.history.get_review(self.local.review_id)
+            if (
+                review
+                and review["status"] == "pending"
+                and review["reason"] == "suspect"
+            ):
+                self._link_review_fp(review["id"], fp_id, analysis)
+                return
+            self.local.review_id = None
+            self.local.review_reason = None
+        if self.local.review_dismissed:
+            return
+        self._create_review_segment(
+            "suspect",
+            analysis,
+            fp_id,
+            source_path,
+            now,
+            started_at=self._boundary_start(now, analysis),
+            shazam_track=track,
+            play_id=self.state.play_id,
+            link_misses=False,
+        )
+
+    async def _begin_unrecognised_segment(
+        self,
+        analysis: spectral.Analysis,
+        fp_id: Optional[int],
+        source_path: Optional[str],
+        now: float,
+        started_at: Optional[float] = None,
+    ):
+        self._create_review_segment(
+            "unrecognised",
+            analysis,
+            fp_id,
+            source_path,
+            now,
+            started_at=started_at,
+            link_misses=True,
+        )
+        self.state.status = "listening"
+
+    async def _handle_unidentified(
+        self,
+        analysis: spectral.Analysis,
+        fp_id: Optional[int],
+        source_path: Optional[str],
+        now: float,
+        boundary: bool,
+    ):
+        review = None
+        if self.local.review_id is not None:
+            review = self.history.get_review(self.local.review_id)
+            if not review or review["status"] != "pending":
+                self.local.review_id = None
+                self.local.review_reason = None
+                review = None
+
+        if review is not None:
+            if boundary:
+                self.history.close_review(
+                    review["id"], ended_at=self._boundary_start(now, analysis)
+                )
+                self.local.review_id = None
+                self.local.review_reason = None
+                self._create_review_segment(
+                    "unrecognised",
+                    analysis,
+                    fp_id,
+                    source_path,
+                    now,
+                    started_at=self._boundary_start(now, analysis),
+                    link_misses=False,
+                )
+                self.publish("history")
+            else:
+                # More audio from the same unidentified segment; keep adding
+                # its fingerprints so one classification builds a fuller reference.
+                self._link_review_fp(review["id"], fp_id, analysis)
+            return
+
+        if self.local.review_dismissed:
+            if boundary:
+                self.local.review_dismissed = False
+                self._create_review_segment(
+                    "unrecognised",
+                    analysis,
+                    fp_id,
+                    source_path,
+                    now,
+                    started_at=now - analysis.duration,
+                    link_misses=True,
+                )
+                self.publish("history")
+            return
+
+        if self.local.miss_streak >= self.config.fft_review_after_misses:
+            self._create_review_segment(
+                "unrecognised",
+                analysis,
+                fp_id,
+                source_path,
+                now,
+                started_at=self.local.miss_started_at or (now - analysis.duration),
+                link_misses=True,
+            )
+            self.publish("history")
+
+    def _add_reference_sample(
+        self,
+        track: Optional[Track],
+        fp_id: Optional[int],
+        analysis: Optional[spectral.Analysis],
+        now: float,
+        force: bool = False,
+    ):
+        if (
+            self.library is None
+            or track is None
+            or fp_id is None
+            or analysis is None
+        ):
+            return
+        self.local.sample_counter += 1
+        if not force and self.local.sample_counter % 2 == 0:
+            return
+        self._ensure_hashes(fp_id, analysis)
+        try:
+            self.library.add_sample(
+                track,
+                fp_id,
+                analysis.hash_keys,
+                analysis.hash_times,
+                source="auto",
+                now=now,
+            )
+        except Exception:
+            log.exception("Could not add local reference sample")
+
+    async def _start_track(
+        self,
+        track: Track,
+        analysis: Optional[spectral.Analysis],
+        fp_id: Optional[int],
+        source_path: Optional[str],
+        now: float,
+        used_local: bool,
+    ):
+        live = None
+        started_at = None
+        end_previous_at = None
+        if self.local.review_id is not None:
+            candidate = self.history.get_review(self.local.review_id)
+            if candidate and candidate["status"] == "pending":
+                live = candidate
+                started_at = candidate["started_at"]
+                if candidate["reason"] == "suspect":
+                    end_previous_at = started_at
+
+        await self.handle_new_track(
+            track, started_at=started_at, end_previous_at=end_previous_at
+        )
+        if live is not None:
+            self.history.resolve_review(
+                live["id"],
+                "superseded",
+                track=track,
+                play_id=self.state.play_id,
+                now=now,
+                note="Recognised automatically",
+            )
+            if self.library is not None:
+                # The pending segment's clips belong to the track that has now
+                # been identified; learn from them before discarding the queue item.
+                for fp in self.history.review_fingerprints(live["id"]):
+                    if fp["id"] == fp_id:
+                        continue
+                    blob = fp.get("hash_data")
+                    if not blob:
+                        continue
+                    try:
+                        keys, times = spectral.decode_hashes(blob)
+                        self.library.add_sample(
+                            track, fp["id"], keys, times, source="auto", now=now
+                        )
+                    except Exception:
+                        log.exception("Could not learn from superseded review")
+            self.publish("history")
+        log.info(
+            "Local FFT %s: %s",
+            "reference matched" if used_local else "boundary accepted",
+            track,
+        )
+        self._add_reference_sample(track, fp_id, analysis, now)
+
+    async def classify_review(self, review_id: int, track: Track) -> dict:
+        review = self.history.get_review(review_id)
+        if not review:
+            raise LookupError("Review item not found")
+        if review["status"] != "pending":
+            raise ValueError("Review item has already been resolved")
+
+        now = time.time()
+        if self.library is not None:
+            self.library.add_track(track, source="manual", now=now)
+        else:
+            ref_id = self.history.upsert_reference(track, source="manual", now=now)
+        for fp in self.history.review_fingerprints(review_id):
+            blob = fp.get("hash_data")
+            if not blob:
+                continue
+            try:
+                keys, times = spectral.decode_hashes(blob)
+            except Exception:
+                continue
+            if self.library is not None:
+                self.library.add_sample(
+                    track, fp["id"], keys, times, source="manual", now=now
+                )
+            else:
+                self.history.add_reference_fingerprint(ref_id, fp["id"], now)
+
+        live = self.local.review_id == review_id and review["ended_at"] is None
+        if live:
+            seg_start = review["started_at"]
+            if (
+                review["reason"] == "suspect"
+                and self.state.current_track is not None
+                and self.state.current_track != track
+            ):
+                old_play_id = review.get("play_id") or self.state.play_id
+                if old_play_id is not None:
+                    self.history.shorten_play(old_play_id, seg_start)
+                await self.end_current_track(ended_at=seg_start)
+
+            self.state.current_track = track
+            self.state.start_time = seg_start
+            self.state.scrobbled = False
+            self.state.scrobble_failures = 0
+            self.state.scrobble_retry_at = 0.0
+            self.state.play_id = self.history.start_play(track, seg_start)
+            self.state.last_detected = track
+            self.state.detect_count = self.config.debounce_required
+            self.state.status = "playing"
+
+            self.local.review_id = None
+            self.local.review_reason = None
+            self.local.review_dismissed = False
+            self.local.miss_streak = 0
+            self.local.miss_started_at = None
+            self.local.miss_snips = []
+            self.local.segment_started_at = seg_start
+            self.local.sample_counter = 0
+
+            self.history.resolve_review(
+                review_id,
+                "classified",
+                track=track,
+                play_id=self.state.play_id,
+                now=now,
+            )
+            await self.run_blocking(self.icecast.update_metadata, track)
+            if self.lastfm:
+                await self.run_blocking(self.lastfm.update_now_playing, track)
+            self.publish("history")
+        else:
+            if review["reason"] == "suspect" and review.get("play_id"):
+                self.history.shorten_play(review["play_id"], review["started_at"])
+            play_id = self.history.start_play(track, review["started_at"])
+            ended_at = review["ended_at"]
+            if ended_at is not None and ended_at > review["started_at"]:
+                self.history.end_play(play_id, ended_at)
+            self.history.resolve_review(
+                review_id,
+                "classified",
+                track=track,
+                play_id=play_id,
+                now=now,
+            )
+            self.publish("history")
+
+        updated = self.history.get_review(review_id)
+        return {"review": updated, "track": track.to_dict()}
+
+    def dismiss_review(self, review_id: int) -> dict:
+        review = self.history.get_review(review_id)
+        if not review:
+            raise LookupError("Review item not found")
+        if review["status"] != "pending":
+            raise ValueError("Review item has already been resolved")
+        self.history.resolve_review(review_id, "dismissed", now=time.time())
+        if self.local.review_id == review_id:
+            self.local.review_id = None
+            if self.local.review_reason != "suspect":
+                self.local.review_reason = None
+            self.local.review_dismissed = True
+        self.publish("history")
+        return {"review": self.history.get_review(review_id)}
 
     # ---- main loop --------------------------------------------------------
 
@@ -230,23 +736,139 @@ class RecognitionService:
             self.state.status = "listening"
         self.publish("status")
 
+        # Pipeline stage 1: Shazam check.
         track = await self.recogniser.recognise(file_path)
-        if not track:
+
+        # Pipeline stage 2: local FFT check. Analyse the same snippet, measure
+        # spectral change from the previous snippet and look for a known local
+        # reference if Shazam did not give us an answer.
+        analysis = None
+        fp_id = None
+        if self.config.local_fft_enabled:
+            try:
+                analysis = await self.run_blocking(spectral.analyse, file_path)
+            except Exception:
+                log.exception("Local FFT analysis failed for %s", file_path)
+        now = time.time()
+        boundary = False
+        if analysis is not None:
+            fp_id = self._store_analysis(analysis, now)
+            boundary = self._update_local_metrics(analysis)
+
+        local_match: Optional[LocalMatch] = None
+        if analysis is not None and self.library is not None:
+            try:
+                local_match = self.library.match(
+                    analysis.hash_index,
+                    analysis.hash_total,
+                    threshold=self.config.fft_match_threshold,
+                )
+            except Exception:
+                log.exception("Local reference match failed")
+        self.local.last_match = local_match.to_dict() if local_match else None
+
+        effective = track
+        used_local = False
+        if local_match is not None:
+            if track is None:
+                effective = local_match.track
+                used_local = True
+            elif (
+                local_match.track != track
+                and local_match.score >= self.config.fft_strong_match_threshold
+            ):
+                # A confirmed local reference overrules a contradictory Shazam ID.
+                effective = local_match.track
+                used_local = True
+
+        if effective is not None:
+            self.local.miss_streak = 0
+            self.local.miss_started_at = None
+            self.local.miss_snips = []
+            self.state.last_match_at = now
+
+            if boundary and analysis is not None:
+                if self.state.current_track is not None and effective == self.state.current_track:
+                    # Shazam keeps repeating the same track even though the
+                    # spectrum jumped. Leave playback alone, but ask the user
+                    # to check the clip.
+                    self._flag_suspect_review(
+                        effective, analysis, fp_id, file_path, now
+                    )
+                    self.state.status = "playing"
+                    self.publish("status")
+                    return True
+                await self._start_track(
+                    effective, analysis, fp_id, file_path, now, used_local
+                )
+                self.state.status = "playing"
+                return True
+
+            required = 1 if used_local else self.config.debounce_required
+            if not self.handle_track_detection(effective, required=required):
+                self.state.status = (
+                    "playing" if self.state.current_track else "listening"
+                )
+                return False
+
+            if effective != self.state.current_track:
+                await self._start_track(
+                    effective, analysis, fp_id, file_path, now, used_local
+                )
+            elif self.local.review_reason == "suspect":
+                # Audio is currently flagged as a possible misrecognition:
+                # collect samples for the suspected segment instead of
+                # polluting the current track's local reference.
+                if self.local.review_id is not None:
+                    self._link_review_fp(self.local.review_id, fp_id, analysis)
+            else:
+                self._add_reference_sample(
+                    self.state.current_track, fp_id, analysis, now
+                )
+
+            self.state.status = "playing"
+            return True
+
+        # Shazam had nothing and no local reference matched.
+        if analysis is not None:
+            if self.local.miss_streak == 0:
+                self.local.miss_started_at = now - analysis.duration
+            self.local.miss_streak += 1
+            self.local.miss_snips.append((fp_id, analysis))
+            if len(self.local.miss_snips) > 4:
+                self.local.miss_snips.pop(0)
+
+        if self.state.current_track is not None:
             self.state.reset_detection()
-            self.state.status = "playing" if self.state.current_track else "listening"
+            if analysis is not None and (
+                boundary
+                or (
+                    self.local.miss_streak >= self.config.fft_miss_limit
+                    and self.local.change_score >= self.config.fft_weak_change_threshold
+                )
+            ):
+                boundary_start = self._boundary_start(now, analysis)
+                await self.end_current_track(ended_at=boundary_start)
+                await self._begin_unrecognised_segment(
+                    analysis,
+                    fp_id,
+                    file_path,
+                    now,
+                    started_at=boundary_start,
+                )
+                self.publish("history")
+            self.state.status = (
+                "playing" if self.state.current_track else "listening"
+            )
             return False
 
-        self.state.last_match_at = time.time()
-
-        if not self.handle_track_detection(track):
-            self.state.status = "playing" if self.state.current_track else "listening"
-            return False
-
-        if track != self.state.current_track:
-            await self.handle_new_track(track)
-
-        self.state.status = "playing"
-        return True
+        self.state.reset_detection()
+        self.state.status = "listening"
+        if analysis is not None:
+            await self._handle_unidentified(
+                analysis, fp_id, file_path, now, boundary
+            )
+        return False
 
     async def tick(self):
         # Time-based, so it runs even if recognition is failing for a while.
