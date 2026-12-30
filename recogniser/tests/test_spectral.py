@@ -77,6 +77,34 @@ class SpectralTests(unittest.TestCase):
         self.assertGreater(same_score, 0.12)
         self.assertLess(other_score, 0.05)
 
+    def test_internal_boundary_reports_split_position(self):
+        import wave
+
+        song_a = make_song(self.dir / "mix_a.wav", 12, 110.0)
+        song_b = make_song(self.dir / "mix_b.wav", 12, 257.0)
+        with wave.open(str(song_a), "rb") as wf:
+            params = wf.getparams()
+            a_frames = np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2")
+        with wave.open(str(song_b), "rb") as wf:
+            b_frames = np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2")
+        half = len(a_frames) // 2
+        mixed_path = self.dir / "mixed.wav"
+        with wave.open(str(mixed_path), "wb") as wf:
+            wf.setparams(params)
+            wf.writeframes(np.concatenate([a_frames[:half], b_frames[half:]]).tobytes())
+        mixed = spectral.analyse(str(mixed_path))
+        pure_a = spectral.analyse(
+            slice_wav(make_song(self.dir / "pure_a.wav", 12, 110.0),
+                      self.dir / "pure_a_seg.wav", 0, 12)
+        )
+        self.assertIsNotNone(mixed)
+        self.assertIsNotNone(pure_a)
+        metrics = spectral.boundary_metrics(pure_a, mixed)
+        self.assertTrue(metrics.boundary)
+        self.assertGreater(metrics.internal_db, 10.0)
+        self.assertGreater(metrics.split_fraction, 0.3)
+        self.assertLess(metrics.split_fraction, 0.7)
+
 
 if __name__ == "__main__":
     unittest.main()

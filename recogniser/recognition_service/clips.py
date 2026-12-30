@@ -76,3 +76,16 @@ class ClipStore:
             return None
         path = self.directory / filename
         return path if path.is_file() else None
+
+    def remove(self, filename: str) -> bool:
+        if not filename or os.path.basename(filename) != filename:
+            return False
+        path = self.directory / filename
+        try:
+            os.remove(path)
+            return True
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            log.warning("Could not remove review clip %s: %s", path, exc)
+            return False

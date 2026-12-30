@@ -26,9 +26,9 @@ class MusicRecogniser:
         self.shazam = shazam if shazam is not None else self._shazam_factory()
         if timeout is None:
             try:
-                timeout = float(os.getenv("RECOGNITION_TIMEOUT_SECONDS", "15"))
+                timeout = float(os.getenv("RECOGNITION_TIMEOUT_SECONDS", "8"))
             except ValueError:
-                timeout = 15.0
+                timeout = 8.0
         self.timeout = max(1.0, min(float(timeout), 120.0))
 
     async def _reset_timed_out_client(self):

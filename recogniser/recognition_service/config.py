@@ -81,7 +81,7 @@ class Config:
     max_scrobble_seconds: int = 240
     debounce_required: int = field(default_factory=lambda: _env_int("DEBOUNCE_REQUIRED", 2))
     recognition_timeout: float = field(
-        default_factory=lambda: _env_float("RECOGNITION_TIMEOUT_SECONDS", 15.0)
+        default_factory=lambda: _env_float("RECOGNITION_TIMEOUT_SECONDS", 8.0)
     )
     resume_window_seconds: float = field(
         default_factory=lambda: _env_float("RESUME_WINDOW_SECONDS", 300.0)
@@ -120,6 +120,9 @@ class Config:
     )
     review_clip_dir: str = field(
         default_factory=lambda: _env("REVIEW_CLIP_DIR")
+    )
+    review_merge_gap_seconds: float = field(
+        default_factory=lambda: _env_float("REVIEW_MERGE_GAP_SECONDS", 45.0)
     )
 
     @property

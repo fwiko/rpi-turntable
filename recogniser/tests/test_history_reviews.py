@@ -73,6 +73,57 @@ class HistoryLocalIndexTests(unittest.TestCase):
         self.history.add_reference_fingerprint(ref_id, fp_ids[0])
         self.assertEqual(len(self.history.reference_samples(max_per_reference=10)), 3)
 
+
+    def test_delete_and_prune_fft_data(self):
+        old_id = self.history.add_fingerprint(
+            captured_at=time.time() - 10 * 86400,
+            duration=12.0, sample_rate=44100, frames=2, band_count=16,
+            band_data=b"old", hash_data=b"oldhash", hash_count=4,
+        )
+        new_id = self.history.add_fingerprint(
+            captured_at=time.time(),
+            duration=12.0, sample_rate=44100, frames=2, band_count=16,
+            band_data=b"new", hash_data=b"newhash", hash_count=4,
+        )
+        ref_id = self.history.upsert_reference(self.track, source="manual")
+        self.history.add_reference_fingerprint(ref_id, old_id)
+        self.history.add_reference_fingerprint(ref_id, new_id)
+        review_id = self.history.create_review("unrecognised", time.time() - 12)
+        self.history.set_review_clip(review_id, f"review_{review_id}.wav")
+        self.history.link_review_fingerprint(review_id, old_id)
+
+        summary = self.history.fft_summary()
+        self.assertEqual(summary["fingerprints"], 2)
+        self.assertEqual(summary["fingerprints_with_hashes"], 2)
+        refs = self.history.references_with_counts()
+        self.assertEqual(refs[0]["sample_count"], 2)
+
+        page = self.history.fingerprints_page(limit=1)
+        self.assertEqual(len(page), 1)
+        self.assertEqual(page[0]["id"], new_id)
+        detail = self.history.get_fingerprint_detail(old_id)
+        self.assertEqual(detail["review_ids"], [review_id])
+        self.assertEqual(detail["reference_labels"], ["Manual Artist – Manual Song"])
+        self.assertIn(f"/api/reviews/{review_id}/preview.mp3", detail["audio_preview_url"] or "")
+
+        # Deleting a fingerprint removes its links but keeps the reference while
+        # it still has another sample.
+        self.assertTrue(self.history.delete_fingerprint(old_id))
+        self.assertIsNone(self.history.get_fingerprint(old_id))
+        self.assertEqual(self.history.references_with_counts()[0]["sample_count"], 1)
+        self.assertFalse(self.history.delete_fingerprint(999_999))
+
+        # Pruning removes remaining old data and cleans up empty references.
+        cutoff = time.time() - 86400
+        pruned = self.history.prune_fingerprints(cutoff)
+        self.assertEqual(pruned["fingerprints"], 0)
+        self.assertEqual(self.history.fingerprint_count(), 1)
+        self.assertTrue(self.history.delete_reference(ref_id))
+        self.assertIsNotNone(self.history.get_fingerprint(new_id))
+        self.assertEqual(self.history.references_with_counts(), [])
+        self.assertTrue(self.history.delete_review(review_id))
+        self.assertIsNone(self.history.get_review(review_id))
+
     def test_review_lifecycle_and_count(self):
         fp_id = self.history.add_fingerprint(
             captured_at=time.time(),
@@ -118,6 +169,12 @@ class HistoryLocalIndexTests(unittest.TestCase):
 
 
 class ClipStoreTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.history = History(str(Path(directory.name) / "history.db"))
+        self.addCleanup(self.history.close)
+
     def test_keeps_only_the_newest_clips(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -141,6 +198,57 @@ class ClipStoreTests(unittest.TestCase):
             )
             self.assertIsNone(store.resolve("../review_3.wav"))
             self.assertIsNotNone(store.resolve("review_5.wav"))
+
+    def test_save_resolved_play_merges_adjacent_fragments(self):
+        track = Track("Fragment Artist", "Fragment Song")
+        first_id, removed = self.history.save_resolved_play(
+            track, 1_000.0, 1_012.0, live=False, gap_seconds=45.0
+        )
+        self.assertEqual(removed, [])
+        second_id, removed = self.history.save_resolved_play(
+            track, 1_012.0, 1_024.0, live=False, gap_seconds=45.0
+        )
+        self.assertEqual(second_id, first_id)
+        self.assertEqual(removed, [])
+        rows = [row for row in self.history.recent() if row["title"] == "Fragment Song"]
+        self.assertEqual(len(rows), 1)
+        self.assertAlmostEqual(rows[0]["started_at"], 1_000.0)
+        self.assertAlmostEqual(rows[0]["ended_at"], 1_024.0)
+
+        # A live classification next to a closed fragment reopens the row.
+        third_id, removed = self.history.save_resolved_play(
+            track, 1_024.0, None, live=True, gap_seconds=45.0
+        )
+        self.assertEqual(third_id, first_id)
+        self.assertEqual(removed, [])
+        row = self.history.get_play(first_id)
+        self.assertIsNone(row["ended_at"])
+        self.assertAlmostEqual(row["started_at"], 1_000.0)
+
+    def test_coalesce_adjacent_plays_merges_contiguous_duplicates(self):
+        track = Track("Repeat Artist", "Repeat Song")
+        now = time.time()
+        ids = []
+        for index in range(3):
+            play_id = self.history.start_play(track, now - 90 + index * 20)
+            self.history.end_play(play_id, now - 90 + (index + 1) * 20)
+            ids.append(play_id)
+        self.history.mark_scrobbled(ids[1])
+        # A separate play of the same track well after a gap stays separate.
+        later = self.history.start_play(track, now - 5)
+        self.history.end_play(later, now)
+
+        merges = self.history.coalesce_adjacent_plays(gap_seconds=2.0)
+        self.assertEqual(len(merges), 1)
+        self.assertEqual(merges[0]["kept"], ids[0])
+        self.assertEqual(set(merges[0]["removed"]), {ids[1], ids[2]})
+        rows = [row for row in self.history.recent() if row["title"] == "Repeat Song"]
+        self.assertEqual(len(rows), 2)
+        merged = [row for row in rows if row["id"] == ids[0]][0]
+        self.assertAlmostEqual(merged["started_at"], now - 90)
+        self.assertAlmostEqual(merged["ended_at"], now - 30)
+        self.assertEqual(merged["scrobbled"], 1)
+        self.assertEqual(self.history.get_play(later)["id"], later)
 
 
 if __name__ == "__main__":

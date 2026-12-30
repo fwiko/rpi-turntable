@@ -81,9 +81,12 @@
     }
 
     if (item.clip_available && item.clip_url) {
-      const audio = el("audio", { controls: true, preload: "none", src: item.clip_url });
+      const previewUrl = item.preview_url || item.clip_url;
+      const audio = el("audio", { controls: true, preload: "none", src: previewUrl });
       audio.setAttribute("controls", "");
-      card.append(audio);
+      card.append(audio, el("p", { className: "fft-preview-note" },
+        el("a", { className: "sample-link", href: item.clip_url, target: "_blank", rel: "noopener", textContent: "Open full-quality WAV sample" }),
+        " · low-quality MP3 preview above"));
     } else {
       card.append(el("p", { className: "clip-missing", textContent: "Audio sample removed — only the 10 most recent clips are stored. FFT data is still kept, and you can still classify this item from the details." }));
     }
@@ -173,6 +176,7 @@
 
     const confirmBtn = el("button", { type: "button", className: "btn-primary", textContent: "Use this song" });
     const dismissBtn = el("button", { type: "button", textContent: "Ignore" });
+    const deleteBtn = el("button", { type: "button", textContent: "Delete" });
 
     confirmBtn.onclick = async () => {
       const artist = artistInput.value.trim();
@@ -235,6 +239,28 @@
       }
     };
 
+    deleteBtn.onclick = async () => {
+      if (!window.confirm(`Delete clip #${item.id} permanently? Its review entry, links and stored audio are removed.`)) return;
+      confirmBtn.disabled = true;
+      dismissBtn.disabled = true;
+      deleteBtn.disabled = true;
+      feedback.textContent = "Deleting clip…";
+      feedback.classList.remove("error");
+      try {
+        const response = await fetch(`/api/reviews/${item.id}`, { method: "DELETE" });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data.ok === false) throw new Error(data.error || "Could not delete this clip");
+        showToast("Clip deleted.");
+        await load(true);
+      } catch (error) {
+        feedback.textContent = error.message || "Could not delete this clip";
+        feedback.classList.add("error");
+        confirmBtn.disabled = false;
+        dismissBtn.disabled = false;
+        deleteBtn.disabled = false;
+      }
+    };
+
     card.append(
       searchRow,
       resultsHost,
@@ -243,7 +269,7 @@
         el("label", {}, "Title", titleInput),
         el("label", {}, "Album", albumInput),
         el("label", {}, "Duration", durationInput)),
-      el("div", { className: "review-actions" }, confirmBtn, dismissBtn),
+      el("div", { className: "review-actions" }, confirmBtn, dismissBtn, deleteBtn),
       feedback,
     );
     return card;

@@ -144,6 +144,53 @@ class LocalFallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(pending), 1)
         self.assertEqual(pending[0]["reason"], "unrecognised")
 
+    async def test_snippet_gap_does_not_split_a_review(self):
+        # Mimic segmenter filenames and a processing gap (missing index 3).
+        named = []
+        for name, source in (
+            ("snippet_000000001.wav", self.a1),
+            ("snippet_000000002.wav", self.b1),
+            ("snippet_000000004.wav", self.a1),
+        ):
+            target = self.dir / name
+            target.write_bytes(Path(source).read_bytes())
+            named.append(str(target))
+
+        await self.service.process_audio_file(named[0])
+        await self.service.process_audio_file(named[1])
+        self.assertEqual(self.history.pending_review_count(), 1)
+        first_review = self.history.reviews("pending")[0]
+
+        # index 2 -> 4 is not contiguous: skip boundary comparison and chain
+        # the fingerprint onto the same pending review.
+        await self.service.process_audio_file(named[2])
+        self.assertEqual(self.history.pending_review_count(), 1)
+        self.assertTrue(self.service.local.change_metrics.get("skipped"))
+        review = self.history.get_review(first_review["id"])
+        self.assertEqual(review["fingerprint_count"], 3)
+        self.assertIsNone(review["ended_at"])
+
+    async def test_adjacent_classifications_merge_into_one_play(self):
+        await self.service.process_audio_file(self.a1)
+        await self.service.process_audio_file(self.a2)
+        first = self.history.reviews("pending")[0]
+
+        await self.service.process_audio_file(self.b1)
+        pending = self.history.reviews("pending")
+        self.assertEqual(len(pending), 2)
+        second = [item for item in pending if item["id"] != first["id"]][0]
+        track = Track("Merged Artist", "Merged Song")
+        await self.service.classify_review(first["id"], track)
+        result = await self.service.classify_review(second["id"], track)
+
+        rows = [row for row in self.history.recent() if row["title"] == "Merged Song"]
+        self.assertEqual(len(rows), 1)
+        self.assertAlmostEqual(rows[0]["started_at"], first["started_at"])
+        self.assertIsNone(rows[0]["ended_at"])
+        self.assertEqual(result["review"]["play_id"], rows[0]["id"])
+        self.assertEqual(self.service.state.play_id, rows[0]["id"])
+        self.assertEqual(self.history.pending_review_count(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

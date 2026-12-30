@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f4f3ed" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#181c19" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Turntable">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="mobile-web-app-capable" content="yes">
+<title>FFT data · Turntable</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.json">
+<link rel="stylesheet" href="/static/dashboard.css">
+<script defer src="/static/fft.js"></script>
+</head>
+<body class="review-page fft-page">
+<main>
+  <header>
+    <h1><span class="record-mark" aria-hidden="true"></span>FFT data</h1>
+    <a class="back-link" href="/review">Review clips</a>
+    <a class="back-link" href="/">← Now playing</a>
+    <button id="theme" type="button" title="Toggle theme" aria-label="Toggle theme">◐</button>
+  </header>
+
+  <section class="card fft-summary" aria-labelledby="fft-summary-h">
+    <h2 id="fft-summary-h">Local FFT database</h2>
+    <p>Every 12-second snippet stores a 16-band log-frequency fingerprint here. Removing fingerprints also removes their link to references/reviews; references left with no samples are cleaned up.</p>
+    <dl class="fft-stats" id="fft-stats"></dl>
+    <div class="prune-row">
+      <label for="prune-days">Delete fingerprints older than</label>
+      <input id="prune-days" type="number" min="0" max="36500" step="1" value="7" inputmode="numeric">
+      <span>days</span>
+      <button id="prune-btn" type="button">Prune old FFT data</button>
+      <button id="refresh-btn" type="button">Refresh</button>
+    </div>
+    <p class="review-feedback" id="fft-feedback" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="card" aria-labelledby="refs-h">
+    <h2 id="refs-h">References <small>used by local matching</small></h2>
+    <div id="fft-references"></div>
+  </section>
+
+  <section class="card" aria-labelledby="fps-h">
+    <h2 id="fps-h">Fingerprints <small>newest first</small></h2>
+    <div id="fft-fingerprints" class="fft-list"></div>
+    <p id="fft-more-wrap" hidden><button id="fft-more" type="button">Load older fingerprints</button></p>
+  </section>
+</main>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

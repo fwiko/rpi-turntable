@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
@@ -20,6 +21,8 @@ from .music_recogniser import MusicRecogniser
 
 log = logging.getLogger(__name__)
 
+_SNIPPET_NAME = re.compile(r"^snippet_(\d+)\.wav$")
+
 
 @dataclass
 class LocalState:
@@ -39,6 +42,9 @@ class LocalState:
     miss_snips: List[Tuple[Optional[int], spectral.Analysis]] = field(default_factory=list)
     last_match: Optional[dict] = None
     sample_counter: int = 0
+    prev_snippet_index: Optional[int] = None
+    prev_captured_at: Optional[float] = None
+    last_split_fraction: float = 0.0
 
 
 class RecognitionService:
@@ -159,6 +165,9 @@ class RecognitionService:
         self.local.miss_streak = 0
         self.local.miss_started_at = None
         self.local.miss_snips = []
+        self.local.prev_snippet_index = None
+        self.local.prev_captured_at = None
+        self.local.last_split_fraction = 0.0
 
     async def handle_silence(self):
         self.state.silent_count += 1
@@ -167,6 +176,8 @@ class RecognitionService:
         self.local.prev = None
         self.local.change_score = 0.0
         self.local.last_boundary = False
+        self.local.last_split_fraction = 0.0
+        self.local.prev_captured_at = None
 
         if self.state.silent_count >= self.config.silence_reset_count:
             if self.state.current_track:
@@ -282,40 +293,87 @@ class RecognitionService:
         except Exception:
             log.exception("Could not store local FFT hashes")
 
-    def _update_local_metrics(self, analysis: spectral.Analysis) -> bool:
+    @staticmethod
+    def _snippet_index(path: Optional[str]) -> Optional[int]:
+        if not path:
+            return None
+        match = _SNIPPET_NAME.match(path.rsplit("/", 1)[-1])
+        return int(match.group(1)) if match else None
+
+    def _update_local_metrics(
+        self, analysis: spectral.Analysis, now: float, path: Optional[str] = None
+    ) -> bool:
         local = self.local
+        snippet_index = self._snippet_index(path)
         if local.prev is None or not local.segment_active:
             local.prev = analysis
+            local.prev_snippet_index = snippet_index
+            local.prev_captured_at = now
             local.change_score = 0.0
             local.last_boundary = False
+            local.last_split_fraction = 0.0
             local.change_metrics = {}
             if not local.segment_active:
                 local.segment_active = True
-                local.segment_started_at = time.time() - analysis.duration
+                local.segment_started_at = now - analysis.duration
+            return False
+
+        # Boundary metrics compare *consecutive* snippets. If the loop fell
+        # behind or missed a snippet, comparing across the gap creates a
+        # phantom song change, so re-baseline instead.
+        previous = local.prev
+        if snippet_index is not None and local.prev_snippet_index is not None:
+            contiguous = snippet_index == local.prev_snippet_index + 1
+        elif local.prev_captured_at is not None:
+            contiguous = (now - local.prev_captured_at) <= max(
+                analysis.duration * 1.5, 2.0
+            )
+        else:
+            contiguous = True
+
+        local.prev = analysis
+        local.prev_snippet_index = snippet_index
+        local.prev_captured_at = now
+        if not contiguous:
+            local.change_score = 0.0
+            local.last_boundary = False
+            local.last_split_fraction = 0.0
+            local.change_metrics = {"skipped": True}
             return False
 
         metrics = spectral.boundary_metrics(
-            local.prev,
+            previous,
             analysis,
             edge_threshold=self.config.fft_change_threshold,
             std_threshold=self.config.fft_std_threshold,
             internal_threshold=self.config.fft_internal_threshold,
         )
-        local.prev = analysis
         local.change_score = metrics.score
         local.last_boundary = metrics.boundary
         local.change_metrics = metrics.to_dict()
+        local.last_split_fraction = (
+            metrics.split_fraction if metrics.boundary else 0.0
+        )
         return metrics.boundary
 
     def _boundary_start(self, now: float, analysis: spectral.Analysis) -> float:
         """Estimate where the new segment began inside the current snippet."""
-        start = now - analysis.duration
+        offset = max(0.0, min(1.0, self.local.last_split_fraction)) * analysis.duration
+        start = now - analysis.duration + offset
         base = self.state.start_time if self.state.current_track is not None else None
         if base is not None and start < base + 0.001:
             # The current play began within the last snippet (fast transitions
             # or tests); split it in half rather than producing a negative row.
             start = (base + now) / 2.0 if now > base else base
-        return start
+        return min(start, now)
+
+    def _unknown_split_start(self, now: float, analysis: spectral.Analysis) -> float:
+        """Split point for a long Shazam failure with only weak spectral change."""
+        candidate = self.local.miss_started_at or (now - analysis.duration)
+        base = self.state.start_time if self.state.current_track is not None else None
+        if base is not None and candidate < base + 0.001:
+            candidate = (base + now) / 2.0 if now > base else base
+        return min(candidate, now)
 
     def _link_review_fp(
         self,
@@ -539,6 +597,7 @@ class RecognitionService:
         source_path: Optional[str],
         now: float,
         used_local: bool,
+        boundary_start: Optional[float] = None,
     ):
         live = None
         started_at = None
@@ -550,6 +609,9 @@ class RecognitionService:
                 started_at = candidate["started_at"]
                 if candidate["reason"] == "suspect":
                     end_previous_at = started_at
+        elif boundary_start is not None:
+            started_at = boundary_start
+            end_previous_at = boundary_start
 
         await self.handle_new_track(
             track, started_at=started_at, end_previous_at=end_previous_at
@@ -627,12 +689,20 @@ class RecognitionService:
                     self.history.shorten_play(old_play_id, seg_start)
                 await self.end_current_track(ended_at=seg_start)
 
+            play_id, merged_ids = self.history.save_resolved_play(
+                track,
+                seg_start,
+                None,
+                live=True,
+                gap_seconds=self.config.review_merge_gap_seconds,
+            )
+            play_row = self.history.get_play(play_id) or {}
             self.state.current_track = track
-            self.state.start_time = seg_start
-            self.state.scrobbled = False
+            self.state.start_time = float(play_row.get("started_at", seg_start))
+            self.state.scrobbled = bool(play_row.get("scrobbled"))
             self.state.scrobble_failures = 0
             self.state.scrobble_retry_at = 0.0
-            self.state.play_id = self.history.start_play(track, seg_start)
+            self.state.play_id = play_id
             self.state.last_detected = track
             self.state.detect_count = self.config.debounce_required
             self.state.status = "playing"
@@ -650,7 +720,7 @@ class RecognitionService:
                 review_id,
                 "classified",
                 track=track,
-                play_id=self.state.play_id,
+                play_id=play_id,
                 now=now,
             )
             await self.run_blocking(self.icecast.update_metadata, track)
@@ -660,10 +730,26 @@ class RecognitionService:
         else:
             if review["reason"] == "suspect" and review.get("play_id"):
                 self.history.shorten_play(review["play_id"], review["started_at"])
-            play_id = self.history.start_play(track, review["started_at"])
             ended_at = review["ended_at"]
-            if ended_at is not None and ended_at > review["started_at"]:
-                self.history.end_play(play_id, ended_at)
+            if ended_at is None or ended_at <= review["started_at"]:
+                ended_at = review["started_at"] + 12.0
+            play_id, merged_ids = self.history.save_resolved_play(
+                track,
+                review["started_at"],
+                ended_at,
+                live=False,
+                gap_seconds=self.config.review_merge_gap_seconds,
+            )
+            # If the merged row is the play currently being tracked live
+            # (e.g. a past clip matched the record still on the platter), keep
+            # the state pointing at the surviving row.
+            if self.state.play_id in merged_ids:
+                self.state.play_id = play_id
+                row = self.history.get_play(play_id) or {}
+                if self.state.current_track is not None and self.state.current_track == track:
+                    if row.get("started_at") is not None:
+                        self.state.start_time = float(row["started_at"])
+                    self.state.scrobbled = bool(row.get("scrobbled"))
             self.history.resolve_review(
                 review_id,
                 "classified",
@@ -675,6 +761,48 @@ class RecognitionService:
 
         updated = self.history.get_review(review_id)
         return {"review": updated, "track": track.to_dict()}
+
+    def reload_library(self):
+        if self.library is not None:
+            self.library.reload()
+
+    def delete_fingerprint(self, fingerprint_id: int) -> bool:
+        ok = self.history.delete_fingerprint(fingerprint_id)
+        if ok:
+            self.reload_library()
+            self.publish("history")
+        return ok
+
+    def delete_reference(self, reference_id: int) -> bool:
+        ok = self.history.delete_reference(reference_id)
+        if ok:
+            self.reload_library()
+            self.publish("history")
+        return ok
+
+    def prune_fingerprints(self, cutoff: float) -> dict:
+        result = self.history.prune_fingerprints(cutoff)
+        self.reload_library()
+        self.publish("history")
+        return result
+
+    def delete_review(self, review_id: int) -> bool:
+        row = self.history.get_review(review_id)
+        if not row:
+            return False
+        if self.local.review_id == review_id:
+            self.local.review_id = None
+            self.local.review_reason = None
+            self.local.review_dismissed = True
+        deleted = self.history.delete_review(review_id)
+        if not deleted:
+            return False
+        clip = deleted.get("clip_file")
+        if clip:
+            self.clips.remove(clip)
+        self.reload_library()
+        self.publish("history")
+        return True
 
     def dismiss_review(self, review_id: int) -> dict:
         review = self.history.get_review(review_id)
@@ -753,7 +881,7 @@ class RecognitionService:
         boundary = False
         if analysis is not None:
             fp_id = self._store_analysis(analysis, now)
-            boundary = self._update_local_metrics(analysis)
+            boundary = self._update_local_metrics(analysis, now, file_path)
 
         local_match: Optional[LocalMatch] = None
         if analysis is not None and self.library is not None:
@@ -788,6 +916,7 @@ class RecognitionService:
             self.state.last_match_at = now
 
             if boundary and analysis is not None:
+                split_time = self._boundary_start(now, analysis)
                 if self.state.current_track is not None and effective == self.state.current_track:
                     # Shazam keeps repeating the same track even though the
                     # spectrum jumped. Leave playback alone, but ask the user
@@ -799,7 +928,8 @@ class RecognitionService:
                     self.publish("status")
                     return True
                 await self._start_track(
-                    effective, analysis, fp_id, file_path, now, used_local
+                    effective, analysis, fp_id, file_path, now, used_local,
+                    boundary_start=split_time,
                 )
                 self.state.status = "playing"
                 return True
@@ -847,7 +977,10 @@ class RecognitionService:
                     and self.local.change_score >= self.config.fft_weak_change_threshold
                 )
             ):
-                boundary_start = self._boundary_start(now, analysis)
+                if boundary:
+                    boundary_start = self._boundary_start(now, analysis)
+                else:
+                    boundary_start = self._unknown_split_start(now, analysis)
                 await self.end_current_track(ended_at=boundary_start)
                 await self._begin_unrecognised_segment(
                     analysis,

@@ -40,6 +40,18 @@ class FakeService:
         self.history.resolve_review(review_id, "dismissed")
         return {"review": self.history.get_review(review_id)}
 
+    def delete_fingerprint(self, fingerprint_id):
+        return self.history.delete_fingerprint(fingerprint_id)
+
+    def delete_reference(self, reference_id):
+        return self.history.delete_reference(reference_id)
+
+    def prune_fingerprints(self, cutoff):
+        return self.history.prune_fingerprints(cutoff)
+
+    def delete_review(self, review_id):
+        return self.history.delete_review(review_id) is not None
+
 
 class ReviewRouteTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -170,6 +182,115 @@ class ReviewRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual((await response.json())["review"]["status"], "dismissed")
         self.assertEqual((await self.client.post("/api/reviews/999/dismiss")).status, 404)
+
+    async def test_fft_data_page_preview_and_deletion(self):
+        import numpy as np
+        from recognition_service import spectral
+
+        page = await self.client.get("/fft")
+        self.assertEqual(page.status, 200)
+        self.assertEqual(page.headers["Cache-Control"], "no-cache, must-revalidate")
+        self.assertIn("FFT data", await page.text())
+
+        band_data = spectral.encode_bands(np.zeros((4, 16), dtype=np.float32))
+        fp_id = self.history.add_fingerprint(
+            captured_at=time.time() - 5, duration=12.0, sample_rate=44100,
+            frames=4, band_count=16, band_data=band_data,
+            hash_data=b"hashes", hash_count=7,
+        )
+        self.history.link_review_fingerprint(self.review_id, fp_id)
+        track = Track("Ref Artist", "Ref Song")
+        ref_id = self.history.upsert_reference(track, source="manual")
+        self.history.add_reference_fingerprint(ref_id, fp_id)
+
+        listing = await self.client.get("/api/fft?limit=10")
+        self.assertEqual(listing.status, 200)
+        self.assertEqual(listing.headers["Cache-Control"], "no-store")
+        data = await listing.json()
+        self.assertEqual(data["summary"]["fingerprints"], 2)
+        self.assertEqual(data["summary"]["references"], 1)
+        self.assertEqual(data["summary"]["pending_reviews"], 2)
+        self.assertEqual(len(data["band_centers_hz"]), 16)
+        self.assertTrue(any(item["id"] == fp_id for item in data["fingerprints"]))
+        refs = data["references"]
+        self.assertEqual(refs[0]["artist"], "Ref Artist")
+        self.assertEqual(refs[0]["sample_count"], 1)
+
+        detail = await self.client.get(f"/api/fft/fingerprints/{fp_id}")
+        self.assertEqual(detail.status, 200)
+        payload = await detail.json()
+        self.assertEqual(payload["frames"], 4)
+        self.assertEqual(len(payload["bands"]), 4)
+        self.assertEqual(len(payload["bands"][0]), 16)
+        self.assertGreater(payload["band_centers_hz"][0], 40)
+        self.assertLess(payload["band_centers_hz"][-1], 16000)
+        self.assertEqual(payload["reference_labels"], ["Ref Artist – Ref Song"])
+        self.assertIn(str(self.review_id), payload["audio_preview_url"])
+
+        with patch("recognition_service.web._cached_preview_mp3", return_value=b"ID3fake-mp3"):
+            preview = await self.client.get(f"/api/reviews/{self.review_id}/preview.mp3")
+        self.assertEqual(preview.status, 200)
+        self.assertEqual(preview.headers["Content-Type"], "audio/mpeg")
+        self.assertEqual(await preview.read(), b"ID3fake-mp3")
+        with patch("recognition_service.web._cached_preview_mp3", return_value=b"0123456789"):
+            partial = await self.client.get(
+                f"/api/reviews/{self.review_id}/preview.mp3",
+                headers={"Range": "bytes=2-5"},
+            )
+        self.assertEqual(partial.status, 206)
+        self.assertEqual(await partial.read(), b"2345")
+        self.assertEqual(
+            (await self.client.get("/api/reviews/9999/preview.mp3")).status, 404
+        )
+
+        # Deleting the fingerprint removes it and reports it on the next page.
+        deleted = await self.client.delete(f"/api/fft/fingerprints/{fp_id}")
+        self.assertEqual(deleted.status, 200)
+        self.assertTrue((await deleted.json())["ok"])
+        self.assertEqual((await self.client.get(f"/api/fft/fingerprints/{fp_id}")).status, 404)
+        summary = await (await self.client.get("/api/fft?limit=10")).json()
+        self.assertEqual(summary["summary"]["fingerprints"], 1)
+        # Reference became empty and was cleaned up.
+        self.assertEqual(summary["summary"]["references"], 0)
+
+        # Reference deletion and pruning validation.
+        fp2 = self.history.add_fingerprint(
+            captured_at=time.time() - 100 * 86400, duration=12.0, sample_rate=44100,
+            frames=4, band_count=16, band_data=band_data,
+        )
+        ref2 = self.history.upsert_reference(Track("Old", "Song"), source="auto")
+        self.history.add_reference_fingerprint(ref2, fp2)
+        self.assertEqual((await self.client.delete(f"/api/fft/references/{ref2}")).status, 200)
+        second_delete = await self.client.delete(f"/api/fft/references/{ref2}")
+        self.assertFalse((await second_delete.json())["ok"])
+
+        for bad in ({}, {"older_than_days": "x"}, {"older_than_days": -1}):
+            response = await self.client.post("/api/fft/prune", json=bad)
+            self.assertEqual(response.status, 400, bad)
+        pruned = await self.client.post("/api/fft/prune", json={"older_than_days": 30})
+        self.assertEqual(pruned.status, 200)
+        pruned_data = await pruned.json()
+        self.assertEqual(pruned_data["deleted"]["fingerprints"], 1)
+        summary = await (await self.client.get("/api/fft?limit=10")).json()
+        self.assertEqual(summary["summary"]["fingerprints"], 1)
+
+        # FFT listing pagination with before_id.
+        self.history.add_fingerprint(
+            captured_at=time.time(), duration=12.0, sample_rate=44100,
+            frames=4, band_count=16, band_data=band_data,
+        )
+        page1 = await (await self.client.get("/api/fft?limit=1")).json()
+        self.assertIsNotNone(page1["next_before_id"])
+        page2 = await (await self.client.get(
+            f"/api/fft?limit=1&before_id={page1['next_before_id']}"
+        )).json()
+        self.assertEqual(len(page2["fingerprints"]), 1)
+        self.assertNotEqual(page1["fingerprints"][0]["id"], page2["fingerprints"][0]["id"])
+        self.assertIn("preview_url", (await (await self.client.get("/api/reviews")).json())["reviews"][-1])
+        deleted_review = await self.client.delete(f"/api/reviews/{self.second_id}")
+        self.assertEqual(deleted_review.status, 200)
+        self.assertTrue((await deleted_review.json())["ok"])
+        self.assertEqual((await self.client.delete(f"/api/reviews/{self.second_id}")).status, 404)
 
     async def test_search_proxies_itunes_results(self):
         async def fake_search(request):

@@ -46,6 +46,16 @@ class LocalLibrary:
         self._next_sample_id = 1
         self._load()
 
+    def reload(self):
+        """Rebuild the in-memory index after fingerprints/references change."""
+        self._references.clear()
+        self._index.clear()
+        self._sample_totals.clear()
+        self._sample_ref.clear()
+        self._sample_counts.clear()
+        self._next_sample_id = 1
+        self._load()
+
     def _load(self):
         try:
             rows = self.history.reference_samples(MAX_SAMPLES_PER_REFERENCE)

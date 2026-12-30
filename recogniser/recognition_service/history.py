@@ -490,6 +490,368 @@ class History:
                 ),
             )
 
+    @staticmethod
+    def _track_match_sql() -> str:
+        return "lower(trim(artist)) = ? AND lower(trim(title)) = ?"
+
+    def save_resolved_play(
+        self,
+        track: Track,
+        started_at: float,
+        ended_at: Optional[float] = None,
+        *,
+        live: bool = False,
+        gap_seconds: float = 45.0,
+        exclude_ids=(),
+    ):
+        """Create or merge a play for a manually classified segment.
+
+        Fragmented review clips of the same song (or a clip adjacent to the
+        currently playing copy) are folded into one history row rather than
+        producing a string of tiny duplicate plays. Returns ``(play_id,
+        removed_ids)``.
+        """
+        now = time.time()
+        end_ref = max(started_at, ended_at if ended_at is not None else now)
+        gap = max(0.0, float(gap_seconds))
+        excluded = {int(item) for item in exclude_ids if item is not None}
+        artist_key = track.artist.strip().casefold()
+        title_key = track.title.strip().casefold()
+
+        with self._lock, self._db:
+            rows = self._db.execute(
+                "SELECT * FROM plays WHERE " + self._track_match_sql()
+                + " ORDER BY started_at, id",
+                (artist_key, title_key),
+            ).fetchall()
+
+            matches = []
+            for row in rows:
+                if row["id"] in excluded:
+                    continue
+                row_start = float(row["started_at"])
+                row_end = row["ended_at"]
+                if row_end is None:
+                    # An open play reaches through the present.
+                    if row_start <= end_ref + gap:
+                        matches.append(row)
+                else:
+                    row_end = float(row_end)
+                    if row_end >= started_at - gap and row_start <= end_ref + gap:
+                        matches.append(row)
+
+            if matches:
+                primary = min(matches, key=lambda r: (r["started_at"], r["id"]))
+                primary_id = int(primary["id"])
+                new_start = min([started_at] + [float(r["started_at"]) for r in matches])
+                is_open = live or any(r["ended_at"] is None for r in matches)
+                if is_open:
+                    new_end = None
+                else:
+                    new_end = max(
+                        [end_ref]
+                        + [float(r["ended_at"]) for r in matches if r["ended_at"] is not None]
+                    )
+                scrobbled = max(int(r["scrobbled"]) for r in matches)
+                self._db.execute(
+                    "UPDATE plays SET artist = ?, title = ?, started_at = ?,"
+                    " ended_at = ?, scrobbled = ?,"
+                    " album = COALESCE(album, ?), duration = COALESCE(duration, ?),"
+                    " cover_url = COALESCE(cover_url, ?), shazam_url = COALESCE(shazam_url, ?)"
+                    " WHERE id = ?",
+                    (
+                        track.artist,
+                        track.title,
+                        new_start,
+                        new_end,
+                        scrobbled,
+                        track.album,
+                        track.duration_seconds,
+                        track.cover_url,
+                        track.shazam_url,
+                        primary_id,
+                    ),
+                )
+                removed = []
+                for row in matches:
+                    row_id = int(row["id"])
+                    if row_id == primary_id:
+                        continue
+                    self._db.execute(
+                        "UPDATE reviews SET play_id = ? WHERE play_id = ?",
+                        (primary_id, row_id),
+                    )
+                    self._db.execute("DELETE FROM plays WHERE id = ?", (row_id,))
+                    removed.append(row_id)
+                return primary_id, removed
+
+            cur = self._db.execute(
+                "INSERT INTO plays (artist, title, album, duration, cover_url,"
+                " shazam_url, started_at, ended_at, scrobbled)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                (
+                    track.artist,
+                    track.title,
+                    track.album,
+                    track.duration_seconds,
+                    track.cover_url,
+                    track.shazam_url,
+                    started_at,
+                    None if live else end_ref,
+                ),
+            )
+            return int(cur.lastrowid), []
+
+    def coalesce_adjacent_plays(
+        self, gap_seconds: float = 2.0, since: Optional[float] = None
+    ) -> List[dict]:
+        """Merge touching history rows of the same track (maintenance).
+
+        Intended for cleaning up fragmented rows created before review
+        classification merged adjacent clips. Rows are only merged when their
+        keys match and the time between them is at most ``gap_seconds``.
+        ``since`` optionally restricts the cleanup to rows starting after a
+        timestamp.
+        """
+        gap = max(0.0, float(gap_seconds))
+        merges: List[dict] = []
+        with self._lock, self._db:
+            if since is None:
+                rows = self._db.execute(
+                    "SELECT * FROM plays ORDER BY started_at, id"
+                ).fetchall()
+            else:
+                rows = self._db.execute(
+                    "SELECT * FROM plays WHERE started_at >= ? ORDER BY started_at, id",
+                    (float(since),),
+                ).fetchall()
+            groups = []
+            for row in rows:
+                key = (
+                    row["artist"].strip().casefold(),
+                    row["title"].strip().casefold(),
+                )
+                if groups:
+                    group = groups[-1]
+                    last = group["rows"][-1]
+                    last_end = last["ended_at"]
+                    contiguous = (
+                        last_end is not None
+                        and float(row["started_at"]) <= float(last_end) + gap
+                        and float(row["started_at"]) >= float(last["started_at"])
+                    )
+                    if group["key"] == key and contiguous:
+                        group["rows"].append(row)
+                        continue
+                groups.append({"key": key, "rows": [row]})
+
+            for group in groups:
+                members = group["rows"]
+                if len(members) < 2:
+                    continue
+                primary = members[0]
+                primary_id = int(primary["id"])
+                new_start = min(float(r["started_at"]) for r in members)
+                if any(r["ended_at"] is None for r in members):
+                    # Only the final member can be open; keep that semantics.
+                    new_end = None
+                else:
+                    new_end = max(float(r["ended_at"]) for r in members)
+                scrobbled = max(int(r["scrobbled"]) for r in members)
+                self._db.execute(
+                    "UPDATE plays SET started_at = ?, ended_at = ?, scrobbled = ? WHERE id = ?",
+                    (new_start, new_end, scrobbled, primary_id),
+                )
+                removed = []
+                for row in members[1:]:
+                    row_id = int(row["id"])
+                    self._db.execute(
+                        "UPDATE reviews SET play_id = ? WHERE play_id = ?",
+                        (primary_id, row_id),
+                    )
+                    self._db.execute("DELETE FROM plays WHERE id = ?", (row_id,))
+                    removed.append(row_id)
+                merges.append({"kept": primary_id, "removed": removed})
+        return merges
+
+    # ---- FFT database management -----------------------------------------
+
+    def _delete_empty_references_locked(self) -> int:
+        rows = self._db.execute(
+            "SELECT r.id FROM track_references r WHERE NOT EXISTS ("
+            " SELECT 1 FROM reference_fingerprints rf WHERE rf.reference_id = r.id)"
+        ).fetchall()
+        for row in rows:
+            self._db.execute("DELETE FROM track_references WHERE id = ?", (row["id"],))
+        return len(rows)
+
+    def delete_fingerprint(self, fingerprint_id: int) -> bool:
+        with self._lock, self._db:
+            row = self._db.execute(
+                "SELECT id FROM fingerprints WHERE id = ?", (fingerprint_id,)
+            ).fetchone()
+            if not row:
+                return False
+            self._db.execute(
+                "DELETE FROM review_fingerprints WHERE fingerprint_id = ?",
+                (fingerprint_id,),
+            )
+            self._db.execute(
+                "DELETE FROM reference_fingerprints WHERE fingerprint_id = ?",
+                (fingerprint_id,),
+            )
+            self._db.execute("DELETE FROM fingerprints WHERE id = ?", (fingerprint_id,))
+            self._delete_empty_references_locked()
+            return True
+
+    def delete_reference(self, reference_id: int) -> bool:
+        with self._lock, self._db:
+            row = self._db.execute(
+                "SELECT id FROM track_references WHERE id = ?", (reference_id,)
+            ).fetchone()
+            if not row:
+                return False
+            self._db.execute(
+                "DELETE FROM reference_fingerprints WHERE reference_id = ?",
+                (reference_id,),
+            )
+            self._db.execute(
+                "DELETE FROM track_references WHERE id = ?", (reference_id,)
+            )
+            return True
+
+    def delete_review(self, review_id: int) -> Optional[dict]:
+        with self._lock, self._db:
+            row = self._db.execute(
+                "SELECT * FROM reviews WHERE id = ?", (review_id,)
+            ).fetchone()
+            if not row:
+                return None
+            self._db.execute(
+                "DELETE FROM review_fingerprints WHERE review_id = ?", (review_id,)
+            )
+            self._db.execute("DELETE FROM reviews WHERE id = ?", (review_id,))
+            return dict(row)
+
+    def prune_fingerprints(self, cutoff: float) -> dict:
+        with self._lock, self._db:
+            ids = [
+                int(row["id"])
+                for row in self._db.execute(
+                    "SELECT id FROM fingerprints WHERE captured_at < ?", (cutoff,)
+                ).fetchall()
+            ]
+            for fp_id in ids:
+                self._db.execute(
+                    "DELETE FROM review_fingerprints WHERE fingerprint_id = ?", (fp_id,)
+                )
+                self._db.execute(
+                    "DELETE FROM reference_fingerprints WHERE fingerprint_id = ?", (fp_id,)
+                )
+                self._db.execute("DELETE FROM fingerprints WHERE id = ?", (fp_id,))
+            empty_refs = self._delete_empty_references_locked()
+            return {"fingerprints": len(ids), "references": empty_refs}
+
+    def fft_summary(self) -> dict:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT COUNT(*) AS total,"
+                " COALESCE(SUM(CASE WHEN hash_data IS NOT NULL THEN 1 ELSE 0 END), 0) AS hashed,"
+                " MIN(captured_at) AS oldest, MAX(captured_at) AS newest,"
+                " COALESCE(SUM(LENGTH(band_data) + COALESCE(LENGTH(hash_data), 0)), 0) AS bytes"
+                " FROM fingerprints"
+            ).fetchone()
+            refs = self._db.execute(
+                "SELECT COUNT(*) FROM track_references"
+            ).fetchone()[0]
+            reviews = self._db.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]
+            pending = self._db.execute(
+                "SELECT COUNT(*) FROM reviews WHERE status = 'pending'"
+            ).fetchone()[0]
+        return {
+            "fingerprints": int(row["total"]),
+            "fingerprints_with_hashes": int(row["hashed"]),
+            "oldest_captured_at": row["oldest"],
+            "newest_captured_at": row["newest"],
+            "fft_bytes": int(row["bytes"]),
+            "references": int(refs),
+            "reviews": int(reviews),
+            "pending_reviews": int(pending),
+        }
+
+    def references_with_counts(self) -> List[dict]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT r.*, (SELECT COUNT(*) FROM reference_fingerprints rf"
+                " WHERE rf.reference_id = r.id) AS sample_count"
+                " FROM track_references r ORDER BY r.updated_at DESC, r.id DESC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    _FINGERPRINT_LINKS = (
+        "SELECT f.*, LENGTH(f.band_data) AS band_bytes,"
+        " CASE WHEN f.hash_data IS NULL THEN 0 ELSE 1 END AS has_hashes,"
+        " (SELECT GROUP_CONCAT(rf.review_id) FROM review_fingerprints rf"
+        "  WHERE rf.fingerprint_id = f.id) AS review_ids,"
+        " (SELECT GROUP_CONCAT(tr.artist || ' – ' || tr.title, ' | ')"
+        "  FROM reference_fingerprints rf2"
+        "  JOIN track_references tr ON tr.id = rf2.reference_id"
+        "  WHERE rf2.fingerprint_id = f.id) AS reference_labels,"
+        " (SELECT rv.id FROM review_fingerprints rf3"
+        "  JOIN reviews rv ON rv.id = rf3.review_id"
+        "  WHERE rf3.fingerprint_id = f.id AND rv.clip_file IS NOT NULL"
+        "  ORDER BY rv.id DESC LIMIT 1) AS clip_review_id"
+        " FROM fingerprints f"
+    )
+
+    @staticmethod
+    def _fingerprint_link_row(row) -> dict:
+        item = dict(row)
+        review_ids = item.pop("review_ids", None)
+        item["review_ids"] = (
+            [int(value) for value in str(review_ids).split(",") if value]
+            if review_ids
+            else []
+        )
+        item["reference_labels"] = (
+            [part for part in str(item.get("reference_labels")).split(" | ") if part]
+            if item.get("reference_labels")
+            else []
+        )
+        item["has_hashes"] = bool(item.get("has_hashes"))
+        clip_review_id = item.get("clip_review_id")
+        item["audio_preview_url"] = (
+            f"/api/reviews/{clip_review_id}/preview.mp3" if clip_review_id else None
+        )
+        return item
+
+    def fingerprints_page(
+        self, limit: int = 50, before_id: Optional[int] = None
+    ) -> List[dict]:
+        sql = self._FINGERPRINT_LINKS
+        params: list = []
+        if before_id is not None:
+            sql += " WHERE f.id < ?"
+            params.append(int(before_id))
+        sql += " ORDER BY f.id DESC LIMIT ?"
+        params.append(max(1, min(int(limit), 200)))
+        with self._lock:
+            rows = self._db.execute(sql, params).fetchall()
+        result = []
+        for row in rows:
+            item = self._fingerprint_link_row(row)
+            item.pop("band_data", None)
+            item.pop("hash_data", None)
+            result.append(item)
+        return result
+
+    def get_fingerprint_detail(self, fingerprint_id: int) -> Optional[dict]:
+        with self._lock:
+            row = self._db.execute(
+                self._FINGERPRINT_LINKS + " WHERE f.id = ?", (fingerprint_id,)
+            ).fetchone()
+        return self._fingerprint_link_row(row) if row else None
+
     def recent(self, limit: int = 50) -> List[dict]:
         with self._lock:
             rows = self._db.execute(

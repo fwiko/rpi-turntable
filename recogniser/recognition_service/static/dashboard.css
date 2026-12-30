@@ -292,3 +292,46 @@ small { font-size: 12px; font-weight: 400; color: var(--muted); letter-spacing: 
   .manual-grid { grid-template-columns: minmax(0, 1fr); }
   .review-time { margin-left: 0; width: 100%; text-align: left; }
 }
+
+
+/* ---- FFT data page ---------------------------------------------------- */
+.fft-stats {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 16px;
+  margin: 14px 0 0; padding: 12px 0 0; border-top: 1px solid var(--line);
+}
+.fft-stats dt { color: var(--secondary); font-size: 12px; }
+.fft-stats dd { margin: 2px 0 0; font-size: 18px; font-weight: 600; letter-spacing: -.03em; }
+.prune-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+.prune-row label, .prune-row span { color: var(--secondary); font-size: 13px; }
+.prune-row input {
+  width: 96px; min-height: 44px; padding: 6px 10px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit;
+}
+.fft-ref-list { list-style: none; margin: 0; padding: 0; }
+.fft-ref-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; }
+.fft-ref-list li + li { border-top: 1px solid var(--line); }
+.fft-ref-list button { flex: none; font-size: 13px; }
+.fft-ref-main { min-width: 0; }
+.fft-ref-main .t { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.fft-ref-main .a { color: var(--secondary); font-size: 13px; }
+.fft-list { display: grid; gap: 10px; }
+.fft-item { padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.fft-item-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.fft-item-main { min-width: 0; }
+.fft-item-main .t { font-size: 14px; font-weight: 600; }
+.fft-item-main .a { color: var(--secondary); font-size: 12.5px; overflow-wrap: anywhere; }
+.fft-item-actions { display: flex; gap: 8px; flex: 0 0 auto; }
+.fft-item-actions button { min-height: 38px; padding: 4px 12px; font-size: 13px; }
+.fft-detail { display: grid; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.fft-detail[hidden] { display: none; }
+.spectrogram-wrap { width: 100%; overflow: hidden; border-radius: 6px; background: #0d120f; }
+.spectrogram { display: block; width: 100%; max-width: 100%; }
+.fft-preview-note { margin: 0; color: var(--secondary); font-size: 13px; line-height: 1.45; }
+.fft-bands { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.fft-detail audio { width: 100%; height: 42px; }
+.sample-link { color: var(--accent); font-size: 12px; text-underline-offset: 3px; }
+@media (max-width: 680px) {
+  .fft-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fft-item-actions { width: 100%; }
+  .fft-item-actions button { flex: 1 1 0; }
+}

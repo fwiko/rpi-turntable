@@ -56,6 +56,9 @@ services:
       PUBLIC_STREAM_URL: ${PUBLIC_STREAM_URL:-}
       SILENCE_RMS_THRESHOLD: ${SILENCE_RMS_THRESHOLD:-500}
       DEBOUNCE_REQUIRED: ${DEBOUNCE_REQUIRED:-2}
+      # Keep each snippet cycle under the 12 s segmenter cadence so the FFT
+      # boundary check always sees consecutive snippets.
+      RECOGNITION_TIMEOUT_SECONDS: ${RECOGNITION_TIMEOUT_SECONDS:-8}
       TZ: ${TZ:-Europe/London}
       # Optional "Play on Sonos" output. Disabled unless explicitly enabled.
       SONOS_ENABLED: ${SONOS_ENABLED:-false}
@@ -71,6 +74,7 @@ services:
       FFT_REVIEW_AFTER_MISSES: ${FFT_REVIEW_AFTER_MISSES:-2}
       FFT_MISS_LIMIT: ${FFT_MISS_LIMIT:-3}
       REVIEW_CLIP_LIMIT: ${REVIEW_CLIP_LIMIT:-10}
+      REVIEW_MERGE_GAP_SECONDS: ${REVIEW_MERGE_GAP_SECONDS:-45}
     restart: unless-stopped
 
   # Debug helper: browse/download the raw snippets on :8080.

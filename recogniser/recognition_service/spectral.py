@@ -61,6 +61,12 @@ _MAX_HASH_FREQ = (1 << _HASH_FREQ_BITS) - 1
 _MAX_HASH_DT = (1 << _HASH_TIME_BITS) - 1
 
 
+def band_centers_hz() -> List[float]:
+    """Geometric centre frequency of each stored log band."""
+    edges = np.geomspace(BAND_F_MIN, BAND_F_MAX, BAND_COUNT + 1)
+    return [round(float(math.sqrt(edges[i] * edges[i + 1])), 1) for i in range(BAND_COUNT)]
+
+
 @dataclass
 class Analysis:
     """Result of analysing one audio snippet."""
@@ -377,6 +383,7 @@ class BoundaryMetrics:
     internal_db: float
     score: float
     boundary: bool
+    split_fraction: float = 0.0  # position (0..1) of an internal jump
 
     def to_dict(self) -> dict:
         return {
@@ -385,6 +392,7 @@ class BoundaryMetrics:
             "internal_db": round(self.internal_db, 3),
             "score": round(self.score, 3),
             "boundary": self.boundary,
+            "split_fraction": round(self.split_fraction, 3),
         }
 
 
@@ -397,18 +405,27 @@ def internal_step(
     frames_per_second: float,
     window_seconds: float = EDGE_FRAME_SECONDS,
     stride_seconds: float = EDGE_FRAME_STRIDE,
-) -> float:
-    """Largest band-profile jump between 2-second windows inside a snippet."""
+) -> Tuple[float, float]:
+    """Largest band-profile jump inside a snippet and where it happens.
+
+    Returns ``(jump_db, fraction)`` where ``fraction`` is 0..1 through the
+    snippet. ``(0.0, 0.0)`` is returned when the snippet is too short.
+    """
     window = max(1, int(round(window_seconds * frames_per_second)))
     stride = max(1, int(round(stride_seconds * frames_per_second)))
     if len(bands) < 2 * window + 1:
-        return 0.0
+        return 0.0, 0.0
     best = 0.0
+    best_fraction = 0.0
+    total = max(1, len(bands))
     for split in range(window, len(bands) - window + 1, stride):
         left = bands[split - window:split].mean(axis=0)
         right = bands[split:split + window].mean(axis=0)
-        best = max(best, _rms(left - right))
-    return best
+        jump = _rms(left - right)
+        if jump > best:
+            best = jump
+            best_fraction = split / float(total)
+    return best, best_fraction
 
 
 def boundary_metrics(
@@ -427,16 +444,26 @@ def boundary_metrics(
         - current.bands[:edge_cur].mean(axis=0)
     )
     std_db = _rms(previous.std_profile - current.std_profile)
-    internal_db = internal_step(current.bands, fps_cur)
-    score = max(
-        edge_db / max(edge_threshold, 1e-6),
-        std_db / max(std_threshold, 1e-6),
-        internal_db / max(internal_threshold, 1e-6),
+    internal_db, internal_fraction = internal_step(current.bands, fps_cur)
+    edge_term = edge_db / max(edge_threshold, 1e-6)
+    std_term = std_db / max(std_threshold, 1e-6)
+    internal_term = internal_db / max(internal_threshold, 1e-6)
+    score = max(edge_term, std_term, internal_term)
+    boundary = score >= 1.0
+    # Only use the internal position when that is what actually triggered the
+    # change; an edge jump means the boundary is at the start of this snippet.
+    split_fraction = (
+        internal_fraction
+        if boundary
+        and internal_term >= 1.0
+        and internal_term >= 0.8 * score
+        else 0.0
     )
     return BoundaryMetrics(
         edge_db=float(edge_db),
         std_db=float(std_db),
         internal_db=float(internal_db),
         score=float(score),
-        boundary=score >= 1.0,
+        boundary=boundary,
+        split_fraction=float(split_fraction),
     )
